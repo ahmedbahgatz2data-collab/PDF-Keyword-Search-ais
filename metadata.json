@@ -1,0 +1,6 @@
+{
+  "name": "PDF Keyword Search",
+  "description": "An advanced PDF keyword search tool that allows users to upload multiple PDF files and find matches with high precision, displaying context, search progress, and results with Arabic and English audio guides.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
