@@ -1,14 +1,21 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { KeywordMapping } from '../types';
-import { Upload, FileText, Plus, Trash2, Edit2, Check, AlertCircle, FileSpreadsheet } from 'lucide-react';
+import { Upload, FileText, Plus, Trash2, AlertCircle, FileSpreadsheet, ListPlus, CheckCircle, File } from 'lucide-react';
 
 interface KeywordManagerProps {
   mappings: KeywordMapping;
   onMappingsChange: (newMappings: KeywordMapping) => void;
+  pdfFiles?: File[];
   className?: string;
 }
 
-export default function KeywordManager({ mappings, onMappingsChange, className = '' }: KeywordManagerProps) {
+export default function KeywordManager({ 
+  mappings, 
+  onMappingsChange, 
+  pdfFiles = [], 
+  className = '' 
+}: KeywordManagerProps) {
+  const [activeTab, setActiveTab] = useState<'bulk' | 'file' | 'single'>('bulk');
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   
@@ -16,8 +23,22 @@ export default function KeywordManager({ mappings, onMappingsChange, className =
   const [manualFile, setManualFile] = useState('');
   const [manualKeyword, setManualKeyword] = useState('');
   
-  // File upload input ref
+  // Bulk mapping state
+  const [bulkKeywordsText, setBulkKeywordsText] = useState('');
+  const [bulkSelectedFiles, setBulkSelectedFiles] = useState<string[]>([]);
+  
+  // File upload input refs
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const bulkFileInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync selected files with uploaded PDF list
+  useEffect(() => {
+    if (pdfFiles.length > 0) {
+      setBulkSelectedFiles(pdfFiles.map(f => f.name));
+    } else {
+      setBulkSelectedFiles([]);
+    }
+  }, [pdfFiles]);
 
   const processText = (text: string) => {
     try {
@@ -126,6 +147,71 @@ export default function KeywordManager({ mappings, onMappingsChange, className =
     setError(null);
   };
 
+  // Bulk Apply Configuration
+  const handleApplyBulkKeywords = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkKeywordsText.trim()) {
+      setError("Please enter or import at least one keyword.");
+      return;
+    }
+    if (bulkSelectedFiles.length === 0) {
+      setError("Please select at least one PDF file to map keywords to.");
+      return;
+    }
+
+    const keywords = bulkKeywordsText
+      .split(/[\n,;\r\t]+/)
+      .map(k => k.trim())
+      .filter(k => k.length > 0);
+
+    if (keywords.length === 0) {
+      setError("No valid keywords found.");
+      return;
+    }
+
+    const newMappings = { ...mappings };
+    let addedCount = 0;
+
+    bulkSelectedFiles.forEach((fileName) => {
+      if (!newMappings[fileName]) {
+        newMappings[fileName] = [];
+      }
+      keywords.forEach((keyword) => {
+        if (!newMappings[fileName].includes(keyword)) {
+          newMappings[fileName].push(keyword);
+          addedCount++;
+        }
+      });
+    });
+
+    onMappingsChange(newMappings);
+    setBulkKeywordsText('');
+    setError(null);
+  };
+
+  // Bulk List upload handler
+  const handleBulkImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = event.target?.result as string;
+      const keywords = content
+        .split(/\r?\n/)
+        .map(k => k.trim())
+        .filter(k => k.length > 0);
+      
+      if (keywords.length > 0) {
+        setBulkKeywordsText(keywords.join(', '));
+        setError(null);
+      } else {
+        setError("No keywords found in the selected file.");
+      }
+    };
+    reader.readAsText(file);
+  };
+
   const handleRemoveKeyword = (fileName: string, keyword: string) => {
     const newMappings = { ...mappings };
     if (newMappings[fileName]) {
@@ -143,7 +229,6 @@ export default function KeywordManager({ mappings, onMappingsChange, className =
   };
 
   const totalKeywords = Object.values(mappings).reduce((acc, curr) => acc + curr.length, 0);
-  const totalFilesWithKeywords = Object.keys(mappings).length;
 
   return (
     <div className={`grid grid-cols-1 lg:grid-cols-12 gap-6 ${className}`}>
@@ -151,84 +236,230 @@ export default function KeywordManager({ mappings, onMappingsChange, className =
       <div className="lg:col-span-5 flex flex-col gap-4">
         <h3 className="text-lg font-semibold font-display text-slate-100 flex items-center gap-2">
           <FileText className="w-5 h-5 text-[#8b5cf6]" />
-          <span>1. Keyword Map Setup</span>
+          <span>1. Keyword Map Setup (تحديد الكلمات الدلالية)</span>
         </h3>
 
-        {/* Drag and drop card */}
-        <div
-          onDragEnter={handleDrag}
-          onDragOver={handleDrag}
-          onDragLeave={handleDrag}
-          onDrop={handleDrop}
-          onClick={() => fileInputRef.current?.click()}
-          className={`relative border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all duration-300 flex flex-col items-center justify-center min-h-[160px] ${
-            dragActive
-              ? 'border-[#8b5cf6] bg-[#8b5cf6]/10 shadow-lg shadow-purple-500/5'
-              : 'border-white/10 hover:border-white/20 bg-white/5'
-          }`}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".txt"
-            onChange={handleFileUpload}
-            className="hidden"
-          />
-          <div className="p-3 bg-[#8b5cf6]/10 rounded-xl mb-3 text-[#a78bfa] border border-[#8b5cf6]/20">
-            <Upload className="w-6 h-6" />
-          </div>
-          <p className="font-medium text-sm text-slate-200">
-            Click to upload or drag .txt file
-          </p>
-          <p className="text-xs text-slate-400 mt-1 max-w-[240px] mx-auto">
-            Format: <code className="text-[#a78bfa]">filename.pdf [TAB] keyword</code>
-          </p>
+        {/* Tab Headers */}
+        <div className="flex bg-black/40 p-1 rounded-2xl border border-white/5 gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab('bulk')}
+            className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold font-display transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'bulk'
+                ? 'bg-[#8b5cf6] text-white shadow-md shadow-purple-500/10'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+            }`}
+          >
+            <ListPlus className="w-3.5 h-3.5" />
+            <span>Bulk Map</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('file')}
+            className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold font-display transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'file'
+                ? 'bg-[#8b5cf6] text-white shadow-md shadow-purple-500/10'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+            }`}
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Upload Map</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('single')}
+            className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold font-display transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'single'
+                ? 'bg-[#8b5cf6] text-white shadow-md shadow-purple-500/10'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+            }`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Single</span>
+          </button>
+        </div>
+
+        {/* Tab Content */}
+        <div className="glass-panel-light border border-white/10 rounded-2xl p-4 min-h-[300px] flex flex-col justify-between">
+          {activeTab === 'bulk' && (
+            <form onSubmit={handleApplyBulkKeywords} className="flex flex-col gap-4 h-full justify-between flex-1">
+              <div className="flex flex-col gap-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-medium text-slate-300">
+                      Keywords List (قائمة الكلمات الدلالية)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => bulkFileInputRef.current?.click()}
+                      className="text-[10px] text-[#a78bfa] hover:text-[#c084fc] flex items-center gap-1 bg-[#8b5cf6]/10 px-2.5 py-1 rounded-lg border border-[#8b5cf6]/15 hover:bg-[#8b5cf6]/20 transition-all cursor-pointer font-semibold"
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>Upload List (.txt)</span>
+                    </button>
+                    <input
+                      ref={bulkFileInputRef}
+                      type="file"
+                      accept=".txt"
+                      onChange={handleBulkImportFile}
+                      className="hidden"
+                    />
+                  </div>
+                  <textarea
+                    placeholder="Type or paste keywords separated by commas or newlines (e.g., Approved, Verified, Rejected)"
+                    value={bulkKeywordsText}
+                    onChange={(e) => setBulkKeywordsText(e.target.value)}
+                    rows={4}
+                    className="w-full bg-black/35 border border-white/10 text-slate-100 text-xs py-2.5 px-3.5 rounded-xl focus:outline-none focus:border-[#8b5cf6] transition-colors resize-none placeholder:text-slate-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Apply to PDFs (تطبيق على ملفات الـ PDF)
+                  </label>
+                  
+                  {pdfFiles.length === 0 ? (
+                    <div className="text-xs text-amber-400/90 bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                      <span>No PDFs are currently uploaded. Please upload PDFs in Step 2 to enable bulk mapping.</span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span>Select target files:</span>
+                        <div className="flex gap-2.5 font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setBulkSelectedFiles(pdfFiles.map(f => f.name))}
+                            className="hover:text-purple-300 transition-colors cursor-pointer"
+                          >
+                            Select All
+                          </button>
+                          <span>|</span>
+                          <button
+                            type="button"
+                            onClick={() => setBulkSelectedFiles([])}
+                            className="hover:text-purple-300 transition-colors cursor-pointer"
+                          >
+                            Deselect All
+                          </button>
+                        </div>
+                      </div>
+                      
+                      <div className="max-h-[120px] overflow-y-auto bg-black/35 border border-white/5 rounded-xl p-2 flex flex-col gap-1">
+                        {pdfFiles.map((file) => (
+                          <label
+                            key={file.name}
+                            className="flex items-center gap-2 text-xs text-slate-300 bg-white/[0.01] hover:bg-white/[0.04] p-1.5 rounded-lg border border-white/5 cursor-pointer transition-colors"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={bulkSelectedFiles.includes(file.name)}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setBulkSelectedFiles([...bulkSelectedFiles, file.name]);
+                                } else {
+                                  setBulkSelectedFiles(bulkSelectedFiles.filter(name => name !== file.name));
+                                }
+                              }}
+                              className="rounded border-white/20 bg-black text-[#8b5cf6] focus:ring-[#8b5cf6]"
+                            />
+                            <span className="truncate font-mono text-[11px] flex-1">{file.name}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={!bulkKeywordsText.trim() || pdfFiles.length === 0 || bulkSelectedFiles.length === 0}
+                className="w-full bg-[#8b5cf6] hover:bg-[#7c3aed] disabled:opacity-40 text-white text-xs font-semibold py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-white/10 mt-3"
+              >
+                <ListPlus className="w-4 h-4" />
+                <span>Map to {bulkSelectedFiles.length} Selected PDFs</span>
+              </button>
+            </form>
+          )}
+
+          {activeTab === 'file' && (
+            <div className="flex flex-col gap-4 flex-1 justify-center">
+              <div
+                onDragEnter={handleDrag}
+                onDragOver={handleDrag}
+                onDragLeave={handleDrag}
+                onDrop={handleDrop}
+                onClick={() => fileInputRef.current?.click()}
+                className={`relative border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all duration-300 flex flex-col items-center justify-center min-h-[180px] ${
+                  dragActive
+                    ? 'border-[#8b5cf6] bg-[#8b5cf6]/10 shadow-lg shadow-purple-500/5'
+                    : 'border-white/10 hover:border-white/20 bg-white/5'
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".txt"
+                  onChange={handleFileUpload}
+                  className="hidden"
+                />
+                <div className="p-3 bg-[#8b5cf6]/10 rounded-xl mb-3 text-[#a78bfa] border border-[#8b5cf6]/20">
+                  <Upload className="w-6 h-6" />
+                </div>
+                <p className="font-medium text-sm text-slate-200">
+                  Click to upload or drag .txt file
+                </p>
+                <p className="text-xs text-slate-400 mt-1 max-w-[240px] mx-auto">
+                  Format: <code className="text-[#a78bfa]">filename.pdf [TAB] keyword</code>
+                </p>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'single' && (
+            <form onSubmit={handleAddManual} className="flex flex-col gap-4 flex-1 justify-center">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Target PDF Name</label>
+                <input
+                  type="text"
+                  placeholder="e.g. document.pdf"
+                  value={manualFile}
+                  onChange={(e) => setManualFile(e.target.value)}
+                  className="w-full bg-black/35 border border-white/10 text-slate-100 text-sm py-2 px-3 rounded-xl focus:outline-none focus:border-[#8b5cf6] transition-colors"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Keyword to Search</label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="e.g. Approved"
+                    value={manualKeyword}
+                    onChange={(e) => setManualKeyword(e.target.value)}
+                    className="flex-1 bg-black/35 border border-white/10 text-slate-100 text-sm py-2 px-3 rounded-xl focus:outline-none focus:border-[#8b5cf6] transition-colors"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!manualFile.trim() || !manualKeyword.trim()}
+                    className="bg-[#8b5cf6] hover:bg-[#7c3aed] disabled:opacity-40 text-white p-2.5 rounded-xl transition-all font-medium flex items-center justify-center cursor-pointer border border-white/10"
+                  >
+                    <Plus className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
         </div>
 
         {error && (
-          <div className="flex items-start gap-2 bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs p-3 rounded-xl">
+          <div className="flex items-start gap-2 bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs p-3 rounded-xl animate-fade-in">
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
         )}
-
-        {/* Add manual section */}
-        <div className="glass-panel-light border border-white/10 rounded-2xl p-4">
-          <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3 font-display">
-            Add Manually
-          </h4>
-          <form onSubmit={handleAddManual} className="flex flex-col gap-3">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Target PDF Name</label>
-              <input
-                type="text"
-                placeholder="e.g. document.pdf"
-                value={manualFile}
-                onChange={(e) => setManualFile(e.target.value)}
-                className="w-full bg-black/35 border border-white/10 text-slate-100 text-sm py-2 px-3 rounded-xl focus:outline-none focus:border-[#8b5cf6] transition-colors"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Keyword to Search</label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="e.g. Approved"
-                  value={manualKeyword}
-                  onChange={(e) => setManualKeyword(e.target.value)}
-                  className="flex-1 bg-black/35 border border-white/10 text-slate-100 text-sm py-2 px-3 rounded-xl focus:outline-none focus:border-[#8b5cf6] transition-colors"
-                />
-                <button
-                  type="submit"
-                  disabled={!manualFile.trim() || !manualKeyword.trim()}
-                  className="bg-[#8b5cf6] hover:bg-[#7c3aed] disabled:opacity-40 text-white p-2.5 rounded-xl transition-all font-medium flex items-center justify-center cursor-pointer border border-white/10"
-                >
-                  <Plus className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-          </form>
-        </div>
       </div>
 
       {/* Mappings view side */}
@@ -243,7 +474,7 @@ export default function KeywordManager({ mappings, onMappingsChange, className =
           {totalKeywords > 0 && (
             <button
               onClick={handleClearAll}
-              className="text-xs text-slate-400 hover:text-rose-400 transition-colors flex items-center gap-1"
+              className="text-xs text-slate-400 hover:text-rose-400 transition-colors flex items-center gap-1 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear Config</span>
@@ -252,13 +483,13 @@ export default function KeywordManager({ mappings, onMappingsChange, className =
         </div>
 
         {/* Scrollable list card */}
-        <div className="glass-panel-light border border-white/10 rounded-2xl flex-1 flex flex-col min-h-[295px] max-h-[380px]">
+        <div className="glass-panel-light border border-white/10 rounded-2xl flex-1 flex flex-col min-h-[354px] max-h-[354px]">
           {totalKeywords === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500">
               <FileSpreadsheet className="w-10 h-10 stroke-1 text-slate-600 mb-2" />
               <p className="text-sm text-slate-400">No keyword mappings loaded yet.</p>
               <p className="text-xs mt-1 max-w-sm text-slate-500">
-                Upload a tab-separated text map file or type mapping manually using the form on the left.
+                Map keywords using the Bulk tool, upload a text map file, or add files manually.
               </p>
             </div>
           ) : (

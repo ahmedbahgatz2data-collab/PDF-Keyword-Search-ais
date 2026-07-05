@@ -1,6 +1,9 @@
 import express from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 // Lazy load got-scraping to prevent require of ESM issues in bundled environments
 let gotScraping: any = null;
@@ -197,16 +200,29 @@ app.post('/api/fetch-pdf', async (req, res) => {
 
 // Start the server
 async function startServer() {
-  // Vite integration
-  if (process.env.NODE_ENV !== "production") {
+  const isProduction = process.env.NODE_ENV === "production";
+
+  console.log("---------------- [Stealth Server] Startup Environment Diagnostics ----------------");
+  console.log(`NODE_ENV:      ${process.env.NODE_ENV}`);
+  console.log(`process.cwd(): ${process.cwd()}`);
+  console.log(`isProduction:  ${isProduction}`);
+  console.log("---------------------------------------------------------------------------------");
+
+  if (!isProduction) {
     console.log("Mounting Vite dev middleware...");
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
+    // Resolve distPath relative to __dirname (handles both running server.ts directly or from a bundled location)
+    const distPath = (__dirname.endsWith('dist') || path.basename(__dirname) === 'dist')
+      ? __dirname
+      : path.join(__dirname, 'dist');
+
+    console.log(`Serving static production files from: ${distPath}`);
     app.use(express.static(distPath));
     app.get('*', (req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
@@ -214,7 +230,7 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`[Stealth Server] Running on http://localhost:${PORT}`);
+    console.log(`[Stealth Server] Running on http://localhost:${PORT} in ${isProduction ? 'PRODUCTION' : 'DEVELOPMENT'} mode`);
   });
 }
 

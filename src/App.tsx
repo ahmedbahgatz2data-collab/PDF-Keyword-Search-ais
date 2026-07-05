@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { SearchResult, KeywordMapping, SearchProgress, SearchSession } from './types';
 import { extractTextFromPDF } from './utils/pdfParser';
 import KeywordManager from './components/KeywordManager';
@@ -11,7 +11,10 @@ import { motion } from 'motion/react';
 
 export default function App() {
   // Application State
-  const [keywordMappings, setKeywordMappings] = useState<KeywordMapping>({});
+  const [keywordMappings, setKeywordMappings] = useState<KeywordMapping>(() => {
+    const saved = localStorage.getItem('pdf_scraper_keyword_mappings');
+    return saved ? JSON.parse(saved) : {};
+  });
   const [pdfFiles, setPdfFiles] = useState<File[]>([]);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
@@ -30,6 +33,11 @@ export default function App() {
     statusText: '',
     percentage: 0,
   });
+
+  // Automatically persist keywordMappings whenever they change
+  useEffect(() => {
+    localStorage.setItem('pdf_scraper_keyword_mappings', JSON.stringify(keywordMappings));
+  }, [keywordMappings]);
 
   // Start search algorithm
   const startKeywordSearch = async () => {
@@ -149,6 +157,11 @@ export default function App() {
       localStorage.setItem('pdf_scraper_history', JSON.stringify(updated));
       return updated;
     });
+
+    // Auto-download result after completing
+    if (resultsList.length > 0) {
+      downloadResultsTxt(resultsList);
+    }
   };
 
   // Reset the process
@@ -171,11 +184,12 @@ export default function App() {
   };
 
   // Download results as a Tab-separated plain text file (matches _0x_d structure)
-  const downloadResultsTxt = () => {
-    if (searchResults.length === 0) return;
+  const downloadResultsTxt = (customResults?: SearchResult[]) => {
+    const resultsToDownload = customResults || searchResults;
+    if (resultsToDownload.length === 0) return;
 
     let outputText = 'Filename\tKeyword\tStatus\tContext\n';
-    searchResults.forEach((res) => {
+    resultsToDownload.forEach((res) => {
       // Clean context of newlines to avoid breaking text rows in text files
       const singleLineContext = res.context.replace(/\r?\n/g, ' ');
       outputText += `${res.filename}\t${res.keyword}\t${res.status}\t${singleLineContext}\n`;
@@ -261,6 +275,7 @@ export default function App() {
             <KeywordManager 
               mappings={keywordMappings}
               onMappingsChange={setKeywordMappings}
+              pdfFiles={pdfFiles}
             />
           </section>
 
