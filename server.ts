@@ -1,9 +1,5 @@
 import express from 'express';
 import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 // Lazy load got-scraping to prevent require of ESM issues in bundled environments
 let gotScraping: any = null;
@@ -217,10 +213,8 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    // Resolve distPath relative to __dirname (handles both running server.ts directly or from a bundled location)
-    const distPath = (__dirname.endsWith('dist') || path.basename(__dirname) === 'dist')
-      ? __dirname
-      : path.join(__dirname, 'dist');
+    // Resolve distPath relative to process.cwd() (handles both running server.ts directly or from a bundled location)
+    const distPath = path.join(process.cwd(), 'dist');
 
     console.log(`Serving static production files from: ${distPath}`);
     app.use(express.static(distPath));
