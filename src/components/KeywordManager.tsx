@@ -413,7 +413,7 @@ export default function KeywordManager({
                   Click to upload or drag .txt file
                 </p>
                 <p className="text-xs text-slate-400 mt-1 max-w-[240px] mx-auto">
-                  Format: <code className="text-[#a78bfa]">filename.pdf [TAB] keyword</code>
+                  Format: <code className="text-[#a78bfa]">filename.pdf [TAB] keyword or PDF URL [TAB] keyword</code>
                 </p>
               </div>
             </div>
