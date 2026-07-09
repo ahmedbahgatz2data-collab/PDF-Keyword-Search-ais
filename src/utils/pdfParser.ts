@@ -27,10 +27,23 @@ export async function extractTextFromPDF(file: File): Promise<PDFPageData[] | nu
         const page = await pdfDoc.getPage(i);
         const textContent = await page.getTextContent();
         
-        // Map and join strings from text items
-        const pageText = textContent.items
-          .map((item: any) => item.str)
-          .join(' ');
+        // Map and join strings from text items, attempting to preserve lines
+        let pageText = '';
+        let lastY = -1;
+        
+        for (const itemObj of textContent.items) {
+          const item = itemObj as any;
+          if (item.transform) {
+            const currentY = item.transform[5];
+            if (lastY !== -1 && Math.abs(currentY - lastY) > 5) {
+              pageText += '\n';
+            }
+            lastY = currentY;
+          }
+          if (item.str) {
+            pageText += item.str + ' ';
+          }
+        }
           
         return {
           pageNumber: i,

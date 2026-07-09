@@ -7,13 +7,15 @@ interface KeywordManagerProps {
   onMappingsChange: (newMappings: KeywordMapping) => void;
   pdfFiles?: File[];
   className?: string;
+  onIngestRemoteUrls?: (urls: string[]) => void;
 }
 
 export default function KeywordManager({ 
   mappings, 
   onMappingsChange, 
   pdfFiles = [], 
-  className = '' 
+  className = '',
+  onIngestRemoteUrls
 }: KeywordManagerProps) {
   const [activeTab, setActiveTab] = useState<'bulk' | 'file' | 'single'>('bulk');
   const [dragActive, setDragActive] = useState(false);
@@ -45,14 +47,20 @@ export default function KeywordManager({
       const lines = text.split(/\r?\n/);
       const newMappings: KeywordMapping = { ...mappings };
       let addedCount = 0;
+      const detectedUrls: string[] = [];
       
       lines.forEach((line) => {
         const parts = line.split('\t');
         if (parts.length >= 2) {
-          const fileName = parts[0].trim();
+          let fileName = parts[0].trim();
           const keyword = parts[1].trim();
           
           if (fileName && keyword) {
+            // Normalize www. to https://www. for proper URL handling
+            if (/^www\./i.test(fileName)) {
+              fileName = `https://${fileName}`;
+            }
+
             if (!newMappings[fileName]) {
               newMappings[fileName] = [];
             }
@@ -60,6 +68,13 @@ export default function KeywordManager({
             if (!newMappings[fileName].includes(keyword)) {
               newMappings[fileName].push(keyword);
               addedCount++;
+            }
+
+            // Detect URL
+            if (/^https?:\/\//i.test(fileName)) {
+              if (!detectedUrls.includes(fileName)) {
+                detectedUrls.push(fileName);
+              }
             }
           }
         }
@@ -70,6 +85,11 @@ export default function KeywordManager({
       } else {
         onMappingsChange(newMappings);
         setError(null);
+
+        // Auto trigger remote URL downloads if any detected
+        if (detectedUrls.length > 0 && onIngestRemoteUrls) {
+          onIngestRemoteUrls(detectedUrls);
+        }
       }
     } catch (err) {
       setError("Failed to parse keyword file. Make sure it is plain text.");
@@ -84,6 +104,7 @@ export default function KeywordManager({
     reader.onload = (event) => {
       const content = event.target?.result as string;
       processText(content);
+      e.target.value = '';
     };
     reader.readAsText(file);
   };
@@ -125,6 +146,10 @@ export default function KeywordManager({
     if (!manualFile.trim() || !manualKeyword.trim()) return;
 
     let targetFile = manualFile.trim();
+    if (/^www\./i.test(targetFile)) {
+      targetFile = `https://${targetFile}`;
+    }
+    
     // Auto append .pdf if not exists and is not a URL
     if (!/^https?:\/\//i.test(targetFile) && !targetFile.toLowerCase().endsWith('.pdf')) {
       targetFile += '.pdf';
@@ -142,6 +167,12 @@ export default function KeywordManager({
     }
 
     onMappingsChange(newMappings);
+
+    // Auto trigger remote URL download if it is a URL
+    if (/^https?:\/\//i.test(targetFile) && onIngestRemoteUrls) {
+      onIngestRemoteUrls([targetFile]);
+    }
+
     setManualFile('');
     setManualKeyword('');
     setError(null);
@@ -234,20 +265,20 @@ export default function KeywordManager({
     <div className={`grid grid-cols-1 lg:grid-cols-12 gap-6 ${className}`}>
       {/* Upload & Form side */}
       <div className="lg:col-span-5 flex flex-col gap-4">
-        <h3 className="text-lg font-semibold font-display text-slate-100 flex items-center gap-2">
+        <h3 className="text-lg font-semibold font-display text-slate-800 dark:text-slate-200 flex items-center gap-2">
           <FileText className="w-5 h-5 text-[#8b5cf6]" />
           <span>1. Keyword Map Setup (تحديد الكلمات الدلالية)</span>
         </h3>
 
         {/* Tab Headers */}
-        <div className="flex bg-black/40 p-1 rounded-2xl border border-white/5 gap-1">
+        <div className="flex bg-slate-100 dark:bg-slate-900 p-1 rounded-2xl border border-slate-200 dark:border-slate-800 gap-1">
           <button
             type="button"
             onClick={() => setActiveTab('bulk')}
             className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold font-display transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'bulk'
                 ? 'bg-[#8b5cf6] text-white shadow-md shadow-purple-500/10'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
             }`}
           >
             <ListPlus className="w-3.5 h-3.5" />
@@ -259,7 +290,7 @@ export default function KeywordManager({
             className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold font-display transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'file'
                 ? 'bg-[#8b5cf6] text-white shadow-md shadow-purple-500/10'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
             }`}
           >
             <Upload className="w-3.5 h-3.5" />
@@ -271,7 +302,7 @@ export default function KeywordManager({
             className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold font-display transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'single'
                 ? 'bg-[#8b5cf6] text-white shadow-md shadow-purple-500/10'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -280,19 +311,19 @@ export default function KeywordManager({
         </div>
 
         {/* Tab Content */}
-        <div className="glass-panel-light border border-white/10 rounded-2xl p-4 min-h-[300px] flex flex-col justify-between">
+        <div className="glass-panel-light border border-slate-200 dark:border-slate-800 rounded-2xl p-4 min-h-[300px] flex flex-col justify-between shadow-sm">
           {activeTab === 'bulk' && (
             <form onSubmit={handleApplyBulkKeywords} className="flex flex-col gap-4 h-full justify-between flex-1">
               <div className="flex flex-col gap-3">
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
-                    <label className="block text-xs font-medium text-slate-300">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                       Keywords List (قائمة الكلمات الدلالية)
                     </label>
                     <button
                       type="button"
                       onClick={() => bulkFileInputRef.current?.click()}
-                      className="text-[10px] text-[#a78bfa] hover:text-[#c084fc] flex items-center gap-1 bg-[#8b5cf6]/10 px-2.5 py-1 rounded-lg border border-[#8b5cf6]/15 hover:bg-[#8b5cf6]/20 transition-all cursor-pointer font-semibold"
+                      className="text-[10px] text-[#7c3aed] dark:text-[#a78bfa] hover:text-[#6d28d9] dark:hover:text-[#c4b5fd] flex items-center gap-1 bg-purple-50 dark:bg-purple-900/30 px-2.5 py-1 rounded-lg border border-purple-100 dark:border-purple-800/40 hover:bg-purple-100 dark:hover:bg-purple-900/50 transition-all cursor-pointer font-bold"
                     >
                       <Upload className="w-3 h-3" />
                       <span>Upload List (.txt)</span>
@@ -310,29 +341,29 @@ export default function KeywordManager({
                     value={bulkKeywordsText}
                     onChange={(e) => setBulkKeywordsText(e.target.value)}
                     rows={4}
-                    className="w-full bg-black/35 border border-white/10 text-slate-100 text-xs py-2.5 px-3.5 rounded-xl focus:outline-none focus:border-[#8b5cf6] transition-colors resize-none placeholder:text-slate-500"
+                    className="w-full bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-xs py-2.5 px-3.5 rounded-xl focus:outline-none focus:ring-1 focus:ring-[#8b5cf6] focus:border-[#8b5cf6] focus:bg-white dark:focus:bg-slate-900 transition-all resize-none placeholder:text-slate-400 dark:placeholder:text-slate-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                     Apply to PDFs (تطبيق على ملفات الـ PDF)
                   </label>
                   
                   {pdfFiles.length === 0 ? (
-                    <div className="text-xs text-amber-400/90 bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 flex items-start gap-2">
+                    <div className="text-xs text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-900/40 rounded-xl p-3 flex items-start gap-2">
                       <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
                       <span>No PDFs are currently uploaded. Please upload PDFs in Step 2 to enable bulk mapping.</span>
                     </div>
                   ) : (
                     <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
                         <span>Select target files:</span>
-                        <div className="flex gap-2.5 font-semibold">
+                        <div className="flex gap-2.5">
                           <button
                             type="button"
                             onClick={() => setBulkSelectedFiles(pdfFiles.map(f => f.name))}
-                            className="hover:text-purple-300 transition-colors cursor-pointer"
+                            className="text-purple-600 dark:text-purple-400 hover:text-purple-800 dark:hover:text-purple-300 transition-colors cursor-pointer"
                           >
                             Select All
                           </button>
@@ -340,18 +371,18 @@ export default function KeywordManager({
                           <button
                             type="button"
                             onClick={() => setBulkSelectedFiles([])}
-                            className="hover:text-purple-300 transition-colors cursor-pointer"
+                            className="text-purple-600 dark:text-purple-400 hover:text-purple-800 dark:hover:text-purple-300 transition-colors cursor-pointer"
                           >
                             Deselect All
                           </button>
                         </div>
                       </div>
                       
-                      <div className="max-h-[120px] overflow-y-auto bg-black/35 border border-white/5 rounded-xl p-2 flex flex-col gap-1">
+                      <div className="max-h-[120px] overflow-y-auto bg-slate-50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-800 rounded-xl p-2 flex flex-col gap-1">
                         {pdfFiles.map((file) => (
                           <label
                             key={file.name}
-                            className="flex items-center gap-2 text-xs text-slate-300 bg-white/[0.01] hover:bg-white/[0.04] p-1.5 rounded-lg border border-white/5 cursor-pointer transition-colors"
+                            className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 p-1.5 rounded-lg border border-slate-200/55 dark:border-slate-700/50 cursor-pointer transition-colors"
                           >
                             <input
                               type="checkbox"
@@ -363,9 +394,9 @@ export default function KeywordManager({
                                   setBulkSelectedFiles(bulkSelectedFiles.filter(name => name !== file.name));
                                 }
                               }}
-                              className="rounded border-white/20 bg-black text-[#8b5cf6] focus:ring-[#8b5cf6]"
+                              className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#8b5cf6] focus:ring-[#8b5cf6]"
                             />
-                            <span className="truncate font-mono text-[11px] flex-1">{file.name}</span>
+                            <span className="truncate font-mono text-[11px] flex-1 text-slate-800 dark:text-slate-200">{file.name}</span>
                           </label>
                         ))}
                       </div>
@@ -377,7 +408,7 @@ export default function KeywordManager({
               <button
                 type="submit"
                 disabled={!bulkKeywordsText.trim() || pdfFiles.length === 0 || bulkSelectedFiles.length === 0}
-                className="w-full bg-[#8b5cf6] hover:bg-[#7c3aed] disabled:opacity-40 text-white text-xs font-semibold py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer border border-white/10 mt-3"
+                className="w-full bg-[#8b5cf6] hover:bg-[#7c3aed] disabled:opacity-40 text-white text-xs font-semibold py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm mt-3"
               >
                 <ListPlus className="w-4 h-4" />
                 <span>Map to {bulkSelectedFiles.length} Selected PDFs</span>
@@ -395,8 +426,8 @@ export default function KeywordManager({
                 onClick={() => fileInputRef.current?.click()}
                 className={`relative border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all duration-300 flex flex-col items-center justify-center min-h-[180px] ${
                   dragActive
-                    ? 'border-[#8b5cf6] bg-[#8b5cf6]/10 shadow-lg shadow-purple-500/5'
-                    : 'border-white/10 hover:border-white/20 bg-white/5'
+                    ? 'border-[#8b5cf6] bg-purple-50 dark:bg-purple-900/20 shadow-sm'
+                    : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-slate-50 dark:bg-slate-900/40'
                 }`}
               >
                 <input
@@ -406,14 +437,14 @@ export default function KeywordManager({
                   onChange={handleFileUpload}
                   className="hidden"
                 />
-                <div className="p-3 bg-[#8b5cf6]/10 rounded-xl mb-3 text-[#a78bfa] border border-[#8b5cf6]/20">
+                <div className="p-3 bg-purple-50 dark:bg-purple-900/30 rounded-xl mb-3 text-[#8b5cf6] border border-purple-100 dark:border-purple-800/40">
                   <Upload className="w-6 h-6" />
                 </div>
-                <p className="font-medium text-sm text-slate-200">
+                <p className="font-semibold text-sm text-slate-800 dark:text-slate-200">
                   Click to upload or drag .txt file
                 </p>
-                <p className="text-xs text-slate-400 mt-1 max-w-[240px] mx-auto">
-                  Format: <code className="text-[#a78bfa]">filename.pdf [TAB] keyword or PDF URL [TAB] keyword</code>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-[240px] mx-auto leading-relaxed">
+                  Format: <code className="text-[#8b5cf6] dark:text-[#a78bfa] bg-purple-50 dark:bg-purple-900/30 px-1 py-0.5 rounded">filename.pdf [TAB] keyword</code> or <code className="text-[#8b5cf6] dark:text-[#a78bfa] bg-purple-50 dark:bg-purple-900/30 px-1 py-0.5 rounded">URL [TAB] keyword</code>
                 </p>
               </div>
             </div>
@@ -422,29 +453,29 @@ export default function KeywordManager({
           {activeTab === 'single' && (
             <form onSubmit={handleAddManual} className="flex flex-col gap-4 flex-1 justify-center">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Target PDF Name</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">Target PDF Name</label>
                 <input
                   type="text"
-                  placeholder="e.g. document.pdf"
+                  placeholder="e.g. document.pdf or PDF URL"
                   value={manualFile}
                   onChange={(e) => setManualFile(e.target.value)}
-                  className="w-full bg-black/35 border border-white/10 text-slate-100 text-sm py-2 px-3 rounded-xl focus:outline-none focus:border-[#8b5cf6] transition-colors"
+                  className="w-full bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-sm py-2 px-3 rounded-xl focus:outline-none focus:ring-1 focus:ring-[#8b5cf6] focus:border-[#8b5cf6] focus:bg-white dark:focus:bg-slate-900 transition-all placeholder:text-slate-400 dark:placeholder:text-slate-500"
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Keyword to Search</label>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">Keyword to Search</label>
                 <div className="flex gap-2">
                   <input
                     type="text"
                     placeholder="e.g. Approved"
                     value={manualKeyword}
                     onChange={(e) => setManualKeyword(e.target.value)}
-                    className="flex-1 bg-black/35 border border-white/10 text-slate-100 text-sm py-2 px-3 rounded-xl focus:outline-none focus:border-[#8b5cf6] transition-colors"
+                    className="flex-1 bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-sm py-2 px-3 rounded-xl focus:outline-none focus:ring-1 focus:ring-[#8b5cf6] focus:border-[#8b5cf6] focus:bg-white dark:focus:bg-slate-900 transition-all placeholder:text-slate-400 dark:placeholder:text-slate-500"
                   />
                   <button
                     type="submit"
                     disabled={!manualFile.trim() || !manualKeyword.trim()}
-                    className="bg-[#8b5cf6] hover:bg-[#7c3aed] disabled:opacity-40 text-white p-2.5 rounded-xl transition-all font-medium flex items-center justify-center cursor-pointer border border-white/10"
+                    className="bg-[#8b5cf6] hover:bg-[#7c3aed] disabled:opacity-40 text-white p-2.5 rounded-xl transition-all font-medium flex items-center justify-center cursor-pointer shadow-sm"
                   >
                     <Plus className="w-5 h-5" />
                   </button>
@@ -455,7 +486,7 @@ export default function KeywordManager({
         </div>
 
         {error && (
-          <div className="flex items-start gap-2 bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs p-3 rounded-xl animate-fade-in">
+          <div className="flex items-start gap-2 bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40 text-rose-700 dark:text-rose-400 text-xs p-3 rounded-xl animate-fade-in">
             <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
@@ -465,16 +496,16 @@ export default function KeywordManager({
       {/* Mappings view side */}
       <div className="lg:col-span-7 flex flex-col gap-4">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold font-display text-slate-300 flex items-center gap-2">
+          <h3 className="text-sm font-semibold font-display text-slate-700 dark:text-slate-300 flex items-center gap-2">
             <span>Configured Keywords</span>
-            <span className="bg-[#8b5cf6]/20 text-[#a78bfa] text-xs px-2.5 py-0.5 rounded-full font-mono font-bold border border-[#8b5cf6]/20">
+            <span className="bg-purple-100 dark:bg-purple-900/40 text-[#7c3aed] dark:text-[#a78bfa] text-xs px-2.5 py-0.5 rounded-full font-mono font-bold border border-purple-200 dark:border-purple-800/60">
               {totalKeywords} Keywords
             </span>
           </h3>
           {totalKeywords > 0 && (
             <button
               onClick={handleClearAll}
-              className="text-xs text-slate-400 hover:text-rose-400 transition-colors flex items-center gap-1 cursor-pointer"
+              className="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors flex items-center gap-1 cursor-pointer font-semibold"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear Config</span>
@@ -483,12 +514,12 @@ export default function KeywordManager({
         </div>
 
         {/* Scrollable list card */}
-        <div className="glass-panel-light border border-white/10 rounded-2xl flex-1 flex flex-col min-h-[354px] max-h-[354px]">
+        <div className="glass-panel-light border border-slate-200 dark:border-slate-800 rounded-2xl flex-1 flex flex-col min-h-[354px] max-h-[354px] shadow-sm">
           {totalKeywords === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500">
-              <FileSpreadsheet className="w-10 h-10 stroke-1 text-slate-600 mb-2" />
-              <p className="text-sm text-slate-400">No keyword mappings loaded yet.</p>
-              <p className="text-xs mt-1 max-w-sm text-slate-500">
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400">
+              <FileSpreadsheet className="w-10 h-10 stroke-1 text-slate-400 dark:text-slate-500 mb-2" />
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No keyword mappings loaded yet.</p>
+              <p className="text-xs mt-1 max-w-sm text-slate-500 dark:text-slate-400 leading-relaxed">
                 Map keywords using the Bulk tool, upload a text map file, or add files manually.
               </p>
             </div>
@@ -497,13 +528,13 @@ export default function KeywordManager({
               {Object.entries(mappings).map(([fileName, keywords]) => (
                 <div
                   key={fileName}
-                  className="bg-black/35 border border-white/10 rounded-xl p-3 flex flex-col gap-2 transition-all hover:border-white/20"
+                  className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200/60 dark:border-slate-800/80 rounded-xl p-3 flex flex-col gap-2 transition-all hover:border-slate-300 dark:hover:border-slate-700"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-medium text-slate-200 truncate pr-4 font-mono">
+                    <span className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate pr-4 font-mono">
                       {fileName}
                     </span>
-                    <span className="text-[10px] text-slate-400 font-mono bg-black/40 px-2 py-0.5 rounded border border-white/10 flex-shrink-0">
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200/40 dark:border-slate-700/50 flex-shrink-0">
                       {keywords.length} kw
                     </span>
                   </div>
@@ -511,12 +542,12 @@ export default function KeywordManager({
                     {keywords.map((kw, idx) => (
                       <span
                         key={idx}
-                        className="inline-flex items-center gap-1.5 bg-white/5 text-slate-300 text-xs px-2.5 py-1 rounded-lg border border-white/10 transition-all hover:border-rose-900/40 group"
+                        className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition-all hover:border-rose-200 dark:hover:border-rose-900/50 group"
                       >
                         <span className="font-mono">{kw}</span>
                         <button
                           onClick={() => handleRemoveKeyword(fileName, kw)}
-                          className="text-slate-500 hover:text-rose-400 transition-colors rounded p-0.5 group-hover:text-slate-400"
+                          className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors rounded p-0.5"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>

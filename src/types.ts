@@ -34,3 +34,13 @@ export interface SearchSession {
   matchCount: number;
 }
 
+export interface ActiveDownload {
+  id: string;
+  url: string;
+  name: string;
+  status: 'pending' | 'downloading' | 'completed' | 'failed';
+  progress: number;
+  size?: number;
+  error?: string;
+}
+

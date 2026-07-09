@@ -3,7 +3,7 @@ import {
   Link, Globe, Loader2, Plus, Shield, 
   AlertTriangle, CheckCircle, Terminal, ArrowRight
 } from 'lucide-react';
-import { KeywordMapping } from '../types';
+import { KeywordMapping, ActiveDownload } from '../types';
 
 interface RemotePDFLoaderProps {
   uploadedFiles: File[];
@@ -11,6 +11,9 @@ interface RemotePDFLoaderProps {
   onFilesChange: (newFiles: File[]) => void;
   isStealth: boolean;
   className?: string;
+  activeDownloads: ActiveDownload[];
+  isDownloading: boolean;
+  onDownloadRemotePDFs: (urls: string[]) => Promise<any>;
 }
 
 export default function RemotePDFLoader({
@@ -19,24 +22,18 @@ export default function RemotePDFLoader({
   onFilesChange,
   isStealth,
   className = '',
+  activeDownloads,
+  isDownloading,
+  onDownloadRemotePDFs,
 }: RemotePDFLoaderProps) {
   const [remoteUrl, setRemoteUrl] = useState('');
-  const [isDownloading, setIsDownloading] = useState(false);
-  const [stealthLogs, setStealthLogs] = useState<string[]>([]);
   const [errorText, setErrorText] = useState<string | null>(null);
-
-  // Helper to add lines to virtual stealth terminal
-  const addLog = (msg: string) => {
-    setStealthLogs(prev => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`]);
-  };
 
   const handleFetchPDF = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!remoteUrl.trim()) return;
 
-    setIsDownloading(true);
     setErrorText(null);
-    setStealthLogs([]);
 
     // Extract all valid non-empty URLs (split by any whitespace, commas, or semicolons)
     const rawUrls = remoteUrl.split(/[\s,;]+/).map(u => u.trim());
@@ -48,127 +45,24 @@ export default function RemotePDFLoader({
 
     if (urlsToProcess.length === 0) {
       setErrorText('يرجى إدخال رابط واحد صالح على الأقل.');
-      setIsDownloading(false);
       return;
     }
 
-    addLog(`🚀 بدء معالجة دفعة الروابط المضافة (Batch URL Ingestion Process)...`);
-    addLog(`📋 تم العثور على عدد (${urlsToProcess.length}) روابط صالحة للتحميل.`);
-    addLog(`🛡️ نمط التخفي (Stealth Mode): ${isStealth ? 'مفعّل نشط (got-scraping)' : 'معطّل (اتصال مباشر)'}`);
-
-    let successCount = 0;
-    let failCount = 0;
-    const errors: string[] = [];
-
-    const fetchPromises = urlsToProcess.map(async (originalUrl, index) => {
-      let formattedUrl = originalUrl;
-      
-      if (!/^https?:\/\//i.test(formattedUrl)) {
-        formattedUrl = `https://${formattedUrl}`;
+    try {
+      const results = await onDownloadRemotePDFs(urlsToProcess);
+      const failed = results.filter((r: any) => !r.success);
+      if (failed.length > 0) {
+        setErrorText(
+          `اكتمل التحميل مع وجود أخطاء في (${failed.length}) من الروابط:\n` +
+          failed.map((f: any) => `[${f.url}]: ${f.error}`).join('\n') + 
+          `\n\nتوصية: يرجى التحقق من صحة الروابط أو استخدام ميزة الرفع المحلي 'Upload Local' لتجنب جدران الحماية.`
+        );
+      } else {
+        setRemoteUrl('');
       }
-
-      addLog(`🔄 بدء جلب الرابط (${index + 1}/${urlsToProcess.length}): ${formattedUrl}`);
-
-      // Check duplicate
-      if (uploadedFiles.some(f => f.name.toLowerCase() === formattedUrl.toLowerCase())) {
-        addLog(`⚠️ هذا الرابط مدرج بالفعل في القائمة وسيتم تخطيه: ${formattedUrl}`);
-        return null;
-      }
-
-      try {
-        addLog(`📡 جاري الاتصال الآمن بالخادم الخلفي للرابط: ${formattedUrl}`);
-        const response = await fetch('/api/fetch-pdf', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            url: formattedUrl,
-            stealth: isStealth
-          })
-        });
-
-        const data = await response.json();
-
-        // Integrate logs from the server if available
-        if (data.logs && Array.isArray(data.logs)) {
-          data.logs.forEach((log: string) => {
-            setStealthLogs(prev => [...prev, log]);
-          });
-        }
-
-        if (!response.ok || !data.success) {
-          throw new Error(data.error || `خطأ HTTP ${response.status}`);
-        }
-
-        addLog(`📥 تم استلام البيانات للرابط بنجاح! الحجم: ${formatFileSize(data.size)}`);
-
-        // Convert base64 back to Blob
-        const binaryString = window.atob(data.pdfBase64);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let idx = 0; idx < len; idx++) {
-          bytes[idx] = binaryString.charCodeAt(idx);
-        }
-        
-        const pdfBlob = new Blob([bytes], { type: 'application/pdf' });
-        
-        // Construct File object with support for legacy environments
-        const createPdfFile = (blob: Blob, name: string): File => {
-          try {
-            return new File([blob], name, { type: 'application/pdf' });
-          } catch (e) {
-            const file = new Blob([blob], { type: 'application/pdf' }) as any;
-            Object.defineProperty(file, 'name', {
-              value: name,
-              writable: false,
-              configurable: true
-            });
-            Object.defineProperty(file, 'lastModified', {
-              value: Date.now(),
-              writable: false,
-              configurable: true
-            });
-            return file as File;
-          }
-        };
-
-        const pdfFile = createPdfFile(pdfBlob, formattedUrl);
-        successCount++;
-        addLog(`🎉 تم دمج الرابط "${formattedUrl}" بنجاح في القائمة.`);
-        return pdfFile;
-      } catch (err: any) {
-        console.error(err);
-        failCount++;
-        const errMsg = err.message || 'حدث خطأ أثناء الاتصال';
-        addLog(`❌ فشل تحميل الرابط: ${formattedUrl} | السبب: ${errMsg}`);
-        errors.push(`[${originalUrl}]: ${errMsg}`);
-        return null;
-      }
-    });
-
-    const results = await Promise.all(fetchPromises);
-    const newFiles = results.filter((file): file is File => file !== null);
-    const newFilesList = [...uploadedFiles, ...newFiles];
-
-    addLog(`========================================`);
-    addLog(`🏁 اكتملت العملية! النجاح: ${successCount} | الفشل: ${failCount}`);
-
-    // Update parent state with all successfully loaded files
-    onFilesChange(newFilesList);
-
-    if (failCount > 0) {
-      setErrorText(
-        `اكتمل التحميل مع وجود أخطاء في (${failCount}) من الروابط:\n` +
-        errors.join('\n') + 
-        `\n\nتوصية: يرجى التحقق من صحة الروابط أو استخدام ميزة الرفع المحلي 'Upload Local' لتجنب جدران الحماية.`
-      );
-    } else {
-      // Clear inputs upon absolute success
-      setRemoteUrl('');
+    } catch (err: any) {
+      setErrorText(err.message || 'حدث خطأ غير متوقع أثناء معالجة الروابط.');
     }
-
-    setIsDownloading(false);
   };
 
   const formatFileSize = (bytes: number) => {
@@ -185,16 +79,16 @@ export default function RemotePDFLoader({
       
       <div className="flex flex-col gap-5">
         {/* Component Header */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-white/10 pb-4">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 bg-sky-500/10 rounded-xl text-sky-400 border border-sky-500/10">
+            <div className="p-2 bg-sky-50 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400 border border-sky-100 dark:border-sky-800/40 rounded-xl">
               <Globe className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-md font-semibold font-display text-slate-100">
+              <h3 className="text-md font-semibold font-display text-slate-800 dark:text-slate-200">
                 2. Remote PDF Loader & Link Ingestion (تحميل روابط متعددة)
               </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 تنزيل ومعالجة ملفات PDF مباشرة من روابط الويب دفعة واحدة وتجاوز الحجب
               </p>
             </div>
@@ -204,9 +98,9 @@ export default function RemotePDFLoader({
         {/* Input Form */}
         <form onSubmit={handleFetchPDF} className="flex flex-col gap-4">
           <div className="flex-1 flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 font-display flex justify-between">
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 font-display flex justify-between">
               <span>PDF Document URLs / روابط ملفات الـ PDF المباشرة</span>
-              <span className="text-[10px] text-sky-400">يمكنك إدخال عدة روابط (كل رابط في سطر أو افصل بفاصلة)</span>
+              <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">يمكنك إدخال عدة روابط (كل رابط في سطر أو افصل بفاصلة)</span>
             </label>
             <div className="relative">
               <textarea
@@ -216,7 +110,7 @@ export default function RemotePDFLoader({
                 value={remoteUrl}
                 onChange={(e) => setRemoteUrl(e.target.value)}
                 disabled={isDownloading}
-                className="w-full bg-black/35 border border-white/10 text-slate-100 text-sm py-2.5 px-3 rounded-xl focus:outline-none focus:border-sky-500 transition-colors placeholder-slate-500 font-mono resize-y"
+                className="w-full bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm py-2.5 px-3 rounded-xl focus:outline-none focus:ring-1 focus:ring-sky-500 focus:border-sky-500 focus:bg-white dark:focus:bg-slate-900 transition-all placeholder-slate-400 dark:placeholder-slate-500 font-mono resize-y"
               />
             </div>
           </div>
@@ -225,16 +119,16 @@ export default function RemotePDFLoader({
             <button
               type="submit"
               disabled={isDownloading || !remoteUrl.trim()}
-              className="w-full md:w-auto bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 disabled:from-slate-800 disabled:to-slate-800 text-white font-semibold text-sm py-3 px-8 rounded-xl transition-all duration-300 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed border border-white/10 shadow-lg shadow-sky-500/10 active:scale-98 cursor-pointer min-w-[150px]"
+              className="w-full md:w-auto bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 disabled:from-slate-200 dark:disabled:from-slate-800 disabled:to-slate-200 dark:disabled:to-slate-800 text-white font-semibold text-sm py-3 px-8 rounded-xl transition-all duration-300 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed shadow-md hover:shadow-lg active:scale-98 cursor-pointer min-w-[150px]"
             >
               {isDownloading ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin text-sky-200" />
+                  <Loader2 className="w-4 h-4 animate-spin text-white/80" />
                   <span>جاري الجلب والمعالجة...</span>
                 </>
               ) : (
                 <>
-                  <Plus className="w-4 h-4 text-sky-200" />
+                  <Plus className="w-4 h-4 text-white/80" />
                   <span>بدء تحميل الروابط</span>
                 </>
               )}
@@ -242,39 +136,13 @@ export default function RemotePDFLoader({
           </div>
         </form>
 
-        {/* Live Terminal Logger */}
-        {(stealthLogs.length > 0 || isDownloading) && (
-          <div className="bg-black/55 border border-white/10 rounded-2xl p-4 font-mono text-[11px] text-slate-300 leading-relaxed max-h-[180px] overflow-y-auto">
-            <div className="flex items-center gap-2 text-slate-400 border-b border-white/5 pb-2 mb-2 font-display">
-              <Terminal className="w-3.5 h-3.5 text-sky-400" />
-              <span>سجل الاتصال وتجاوز جدران الحماية (Stealth Processing Console):</span>
-            </div>
-            <div className="flex flex-col gap-1 text-left">
-              {stealthLogs.map((log, index) => (
-                <div key={index} className="flex items-start gap-1">
-                  <ArrowRight className="w-3 h-3 text-sky-500 mt-0.5 flex-shrink-0" />
-                  <span className={log.includes('❌') ? 'text-rose-400' : log.includes('✅') || log.includes('🎉') ? 'text-emerald-400' : 'text-slate-300'}>
-                    {log}
-                  </span>
-                </div>
-              ))}
-              {isDownloading && (
-                <div className="flex items-center gap-1.5 text-sky-400 animate-pulse mt-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-ping"></span>
-                  <span>جاري تنفيذ نفق التصفح وجلب البيانات الثنائية للملف...</span>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
         {/* User-facing error message */}
         {errorText && (
-          <div className="bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs p-3.5 rounded-xl flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+          <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40 text-rose-700 dark:text-rose-400 text-xs p-3.5 rounded-xl flex items-start gap-2.5 shadow-sm">
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-500 flex-shrink-0 mt-0.5" />
             <div className="flex-1 text-right">
-              <p className="font-semibold text-rose-200">تنبيه بخصوص تحميل الروابط</p>
-              <p className="mt-1 leading-relaxed text-slate-300 whitespace-pre-line">{errorText}</p>
+              <p className="font-bold text-rose-800 dark:text-rose-300">تنبيه بخصوص تحميل الروابط</p>
+              <p className="mt-1 leading-relaxed text-rose-700 dark:text-rose-400 whitespace-pre-line">{errorText}</p>
             </div>
           </div>
         )}
