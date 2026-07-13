@@ -209,11 +209,6 @@ export default function App() {
 
         successCount++;
 
-        // Clean up from active downloads list after a delay
-        setTimeout(() => {
-          setActiveDownloads(prev => prev.filter(item => item.id !== dl.id));
-        }, 2000);
-
         return { success: true, url: dl.url, file: pdfFile };
 
       } catch (err: any) {
@@ -240,6 +235,139 @@ export default function App() {
 
   const removeDownload = (id: string) => {
     setActiveDownloads(prev => prev.filter(item => item.id !== id));
+  };
+
+  const retryDownload = async (id: string) => {
+    const dl = activeDownloads.find(item => item.id === id);
+    if (!dl) return;
+
+    setActiveDownloads(prev =>
+      prev.map(item =>
+        item.id === id ? { ...item, status: 'downloading', progress: 10, error: undefined } : item
+      )
+    );
+
+    setIsDownloading(true);
+
+    let currentProgress = 10;
+    const progressInterval = setInterval(() => {
+      if (currentProgress < 90) {
+        currentProgress += Math.floor(Math.random() * 8) + 4;
+        if (currentProgress > 90) currentProgress = 90;
+        setActiveDownloads(prev =>
+          prev.map(item =>
+            item.id === id && item.status === 'downloading'
+              ? { ...item, progress: currentProgress }
+              : item
+          )
+        );
+      }
+    }, 400);
+
+    try {
+      const response = await fetch('/api/fetch-pdf', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          url: dl.url,
+          stealth: isStealth
+        })
+      });
+
+      const data = await response.json();
+      clearInterval(progressInterval);
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+
+      const binaryString = window.atob(data.pdfBase64);
+      const len = binaryString.length;
+      const bytes = new Uint8Array(len);
+      for (let idx = 0; idx < len; idx++) {
+        bytes[idx] = binaryString.charCodeAt(idx);
+      }
+      
+      const pdfBlob = new Blob([bytes], { type: 'application/pdf' });
+      
+      const createPdfFile = (blob: Blob, name: string): File => {
+        try {
+          return new File([blob], name, { type: 'application/pdf' });
+        } catch (e) {
+          const file = new Blob([blob], { type: 'application/pdf' }) as any;
+          Object.defineProperty(file, 'name', {
+            value: name,
+            writable: false,
+            configurable: true
+          });
+          return file as File;
+        }
+      };
+
+      const resolvedName = data.filename || dl.url;
+      const pdfFile = createPdfFile(pdfBlob, resolvedName);
+
+      setFileUrls(prev => {
+        const updated = { ...prev, [resolvedName]: dl.url };
+        localStorage.setItem('pdf_scraper_file_urls', JSON.stringify(updated));
+        return updated;
+      });
+
+      setActiveDownloads(prev =>
+        prev.map(item =>
+          item.id === id ? { ...item, status: 'completed', progress: 100, name: resolvedName, size: data.size } : item
+        )
+      );
+
+      setPdfFiles(prev => {
+        if (prev.some(f => f.name === pdfFile.name)) return prev;
+        return [...prev, pdfFile];
+      });
+
+      setKeywordMappings(prev => {
+        const updated = { ...prev };
+        const originalUrlMapping = updated[dl.url];
+        if (originalUrlMapping && resolvedName !== dl.url) {
+          if (!updated[resolvedName]) {
+            updated[resolvedName] = [];
+          }
+          originalUrlMapping.forEach(kw => {
+            if (!updated[resolvedName].includes(kw)) {
+              updated[resolvedName].push(kw);
+            }
+          });
+        }
+        return updated;
+      });
+
+    } catch (err: any) {
+      clearInterval(progressInterval);
+      const errMsg = err.message || 'Error downloading file';
+      
+      setActiveDownloads(prev =>
+        prev.map(item =>
+          item.id === id ? { ...item, status: 'failed', error: errMsg } : item
+        )
+      );
+    } finally {
+      setActiveDownloads(prev => {
+        const hasActive = prev.some(item => item.id !== id && (item.status === 'downloading' || item.status === 'pending'));
+        if (!hasActive) {
+          setIsDownloading(false);
+        }
+        return prev;
+      });
+    }
+  };
+
+  const retryAllFailed = async () => {
+    const failed = activeDownloads.filter(d => d.status === 'failed');
+    if (failed.length === 0) return;
+
+    setIsDownloading(true);
+    await Promise.all(failed.map(dl => retryDownload(dl.id)));
   };
 
   // Automatically persist keywordMappings whenever they change
@@ -555,6 +683,8 @@ export default function App() {
               onFilesChange={setPdfFiles}
               activeDownloads={activeDownloads}
               onRemoveDownload={removeDownload}
+              onRetryDownload={retryDownload}
+              onRetryAllFailed={retryAllFailed}
             />
           </section>
 

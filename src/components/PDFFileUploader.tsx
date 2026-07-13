@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Upload, File, Trash2, AlertTriangle, CheckCircle, FileUp, Loader2 } from 'lucide-react';
+import { Upload, File, Trash2, AlertTriangle, CheckCircle, FileUp, Loader2, RotateCcw } from 'lucide-react';
 import { KeywordMapping, ActiveDownload } from '../types';
 
 interface PDFFileUploaderProps {
@@ -9,6 +9,8 @@ interface PDFFileUploaderProps {
   className?: string;
   activeDownloads?: ActiveDownload[];
   onRemoveDownload?: (id: string) => void;
+  onRetryDownload?: (id: string) => void;
+  onRetryAllFailed?: () => void;
 }
 
 export default function PDFFileUploader({
@@ -18,9 +20,17 @@ export default function PDFFileUploader({
   className = '',
   activeDownloads = [],
   onRemoveDownload,
+  onRetryDownload,
+  onRetryAllFailed,
 }: PDFFileUploaderProps) {
   const [dragActive, setDragActive] = useState(false);
+  const [fileFilter, setFileFilter] = useState<'all' | 'succeeded' | 'failed'>('all');
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const totalDownloads = activeDownloads.length;
+  const completedDownloads = activeDownloads.filter(d => d.status === 'completed').length;
+  const failedDownloads = activeDownloads.filter(d => d.status === 'failed').length;
+  const pendingOrDownloading = activeDownloads.filter(d => d.status === 'pending' || d.status === 'downloading').length;
 
   const processFiles = (files: FileList) => {
     const validFiles: File[] = [];
@@ -122,104 +132,227 @@ export default function PDFFileUploader({
 
       {/* Uploaded Files Manager */}
       <div className="lg:col-span-7 flex flex-col gap-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-1">
           <h3 className="text-sm font-semibold font-display text-slate-700 dark:text-slate-300 flex items-center gap-2">
             <span>Uploaded & Remote PDFs (ملفات الـ PDF المدرجة)</span>
             <span className="bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 text-xs px-2.5 py-0.5 rounded-full font-mono font-bold border border-emerald-200 dark:border-emerald-800/60">
-              {uploadedFiles.length + activeDownloads.filter(d => d.status !== 'failed').length} files
+              {uploadedFiles.length + activeDownloads.filter(d => d.status !== 'completed').length} files
             </span>
           </h3>
-          {uploadedFiles.length > 0 && (
-            <button
-              onClick={() => onFilesChange([])}
-              className="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors flex items-center gap-1 cursor-pointer font-semibold"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear Files</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2.5">
+            {failedDownloads > 0 && onRetryAllFailed && (
+              <button
+                onClick={onRetryAllFailed}
+                className="text-xs text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 transition-all flex items-center gap-1.5 cursor-pointer font-bold bg-sky-50 dark:bg-sky-950/40 px-2.5 py-1.5 rounded-xl border border-sky-200 dark:border-sky-900/30 hover:scale-102"
+                title="إعادة محاولة الكل للفاشل (Retry All Failed)"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>إعادة محاولة الكل (Retry All Failed)</span>
+              </button>
+            )}
+            {uploadedFiles.length > 0 && (
+              <button
+                onClick={() => onFilesChange([])}
+                className="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors flex items-center gap-1 cursor-pointer font-semibold"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear Files</span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {/* Filters and Controls */}
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200/50 dark:border-slate-800 pb-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => setFileFilter('all')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                fileFilter === 'all'
+                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              الكل (All)
+            </button>
+            <button
+              onClick={() => setFileFilter('succeeded')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+                fileFilter === 'succeeded'
+                  ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-400 font-bold border border-emerald-200 dark:border-emerald-800/40'
+                  : 'text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400'
+              }`}
+            >
+              <span>ناجح (Succeeded)</span>
+              <span className="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.25 rounded text-[10px] font-mono font-bold">
+                {uploadedFiles.length}
+              </span>
+            </button>
+            <button
+              onClick={() => setFileFilter('failed')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${
+                fileFilter === 'failed'
+                  ? 'bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-400 font-bold border border-rose-200 dark:border-rose-800/40'
+                  : 'text-slate-500 hover:text-rose-600 dark:hover:text-rose-400'
+              }`}
+            >
+              <span>فشل (Failed)</span>
+              <span className="bg-rose-500/10 text-rose-600 dark:text-rose-400 px-1.5 py-0.25 rounded text-[10px] font-mono font-bold">
+                {failedDownloads}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Download Queue Progress Panel */}
+        {totalDownloads > 0 && (
+          <div className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl flex flex-col gap-3 shadow-sm transition-all duration-300">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 font-display">
+                حالة تحميل الروابط (Remote Download Status)
+              </span>
+              <span className="text-xs font-mono font-bold text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40 px-2 py-0.5 rounded-lg border border-sky-100 dark:border-sky-900/30">
+                {completedDownloads} / {totalDownloads} مكتمل (Completed)
+              </span>
+            </div>
+
+            {/* Progress bar */}
+            <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+              <div
+                className="bg-sky-500 dark:bg-sky-400 h-2 rounded-full transition-all duration-300"
+                style={{ width: `${totalDownloads > 0 ? (completedDownloads / totalDownloads) * 100 : 0}%` }}
+              ></div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between text-xs gap-2">
+              <div className="flex items-center gap-3">
+                <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                  <span>ناجح (Succeeded): {completedDownloads}</span>
+                </span>
+                {failedDownloads > 0 && (
+                  <span className="flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse"></span>
+                    <span>فشل (Failed): {failedDownloads}</span>
+                  </span>
+                )}
+                {pendingOrDownloading > 0 && (
+                  <span className="flex items-center gap-1 text-sky-600 dark:text-sky-400 font-semibold">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse"></span>
+                    <span>متبقي (Remaining): {pendingOrDownloading}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Scrollable file manager */}
         <div className="glass-panel-light border border-slate-200 dark:border-slate-800 rounded-2xl flex-1 flex flex-col min-h-[190px] max-h-[190px] overflow-y-auto p-3 gap-2 shadow-sm">
-          {uploadedFiles.length === 0 && activeDownloads.length === 0 ? (
+          {((fileFilter === 'all' || fileFilter === 'succeeded') && uploadedFiles.length === 0) &&
+           ((fileFilter === 'all' && activeDownloads.filter(d => d.status !== 'completed').length === 0) ||
+            (fileFilter === 'failed' && activeDownloads.filter(d => d.status === 'failed').length === 0) ||
+            (fileFilter === 'succeeded')) &&
+           (fileFilter !== 'failed' || activeDownloads.filter(d => d.status === 'failed').length === 0) ? (
             <div className="flex-1 flex flex-col items-center justify-center p-4 text-center text-slate-500 dark:text-slate-400">
               <File className="w-10 h-10 stroke-1 text-slate-400 dark:text-slate-500 mb-1" />
-              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No PDF files uploaded yet.</p>
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                {fileFilter === 'all' && "No PDF files uploaded yet."}
+                {fileFilter === 'succeeded' && "لا توجد ملفات ناجحة بعد (No succeeded files yet)."}
+                {fileFilter === 'failed' && "لا توجد ملفات فاشلة (No failed downloads)."}
+              </p>
             </div>
           ) : (
             <>
               {/* Active, Pending and Failed Remote Downloads */}
-              {activeDownloads.map((dl) => (
-                <div
-                  key={dl.id}
-                  className="bg-sky-50/40 dark:bg-sky-900/20 border border-sky-100 dark:border-sky-800/40 hover:border-sky-200 dark:hover:border-sky-700/60 transition-all rounded-xl p-3 flex flex-col gap-2"
-                >
-                  <div className="flex items-center justify-between gap-3 min-w-0">
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="p-2 bg-sky-50 dark:bg-sky-900/40 rounded-lg text-sky-600 dark:text-sky-400 flex-shrink-0 border border-sky-100/50 dark:border-sky-800/50">
-                        {dl.status === 'failed' ? (
-                          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                        ) : (
-                          <Loader2 className="w-4 h-4 animate-spin text-sky-600 dark:text-sky-400" />
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate font-mono text-left">
-                          {dl.name}
-                        </p>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          {dl.status === 'downloading' && (
-                            <span className="text-xs text-sky-600 dark:text-sky-400 font-mono animate-pulse font-semibold">
-                              جاري التحميل... {dl.progress}%
-                            </span>
-                          )}
-                          {dl.status === 'pending' && (
-                            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                              في الانتظار...
-                            </span>
-                          )}
-                          {dl.status === 'completed' && (
-                            <span className="text-xs text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-1 font-semibold">
-                              <CheckCircle className="w-3 h-3" />
-                              <span>اكتمل التحميل!</span>
-                            </span>
-                          )}
-                          {dl.status === 'failed' && (
-                            <span className="text-xs text-rose-600 dark:text-rose-400 font-mono max-w-xs truncate text-left" title={dl.error}>
-                              فشل التحميل: {dl.error}
-                            </span>
+              {activeDownloads
+                .filter((dl) => {
+                  if (fileFilter === 'all') return dl.status !== 'completed';
+                  if (fileFilter === 'failed') return dl.status === 'failed';
+                  return false; // succeeded downloads are already in uploadedFiles list
+                })
+                .map((dl) => (
+                  <div
+                    key={dl.id}
+                    className="bg-sky-50/40 dark:bg-sky-900/20 border border-sky-100 dark:border-sky-800/40 hover:border-sky-200 dark:hover:border-sky-700/60 transition-all rounded-xl p-3 flex flex-col gap-2"
+                  >
+                    <div className="flex items-center justify-between gap-3 min-w-0">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="p-2 bg-sky-50 dark:bg-sky-900/40 rounded-lg text-sky-600 dark:text-sky-400 flex-shrink-0 border border-sky-100/50 dark:border-sky-800/50">
+                          {dl.status === 'failed' ? (
+                            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                          ) : (
+                            <Loader2 className="w-4 h-4 animate-spin text-sky-600 dark:text-sky-400" />
                           )}
                         </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate font-mono text-left">
+                            {dl.name}
+                          </p>
+                          <div className="flex items-center gap-2 mt-0.5">
+                            {dl.status === 'downloading' && (
+                              <span className="text-xs text-sky-600 dark:text-sky-400 font-mono animate-pulse font-semibold">
+                                جاري التحميل... {dl.progress}%
+                              </span>
+                            )}
+                            {dl.status === 'pending' && (
+                              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                                في الانتظار...
+                              </span>
+                            )}
+                            {dl.status === 'completed' && (
+                              <span className="text-xs text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-1 font-semibold">
+                                <CheckCircle className="w-3 h-3" />
+                                <span>اكتمل التحميل!</span>
+                              </span>
+                            )}
+                            {dl.status === 'failed' && (
+                              <span className="text-xs text-rose-600 dark:text-rose-400 font-mono max-w-xs truncate text-left" title={dl.error}>
+                                فشل: {dl.error}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        {dl.status === 'failed' && onRetryDownload && (
+                          <button
+                            onClick={() => onRetryDownload(dl.id)}
+                            className="text-sky-500 hover:text-sky-600 dark:text-sky-400 dark:hover:text-sky-300 transition-colors p-2 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-900/30 cursor-pointer"
+                            title="إعادة محاولة التحميل (Retry)"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        )}
+                        {(dl.status === 'failed' || dl.status === 'completed') && onRemoveDownload && (
+                          <button
+                            onClick={() => onRemoveDownload(dl.id)}
+                            className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors p-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-900/30 cursor-pointer"
+                            title="إزالة من القائمة (Dismiss)"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {dl.status === 'failed' && onRemoveDownload && (
-                      <button
-                        onClick={() => onRemoveDownload(dl.id)}
-                        className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors p-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-900/30 cursor-pointer flex-shrink-0"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    {/* Progressive progress bar */}
+                    {(dl.status === 'downloading' || dl.status === 'completed') && (
+                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                        <div
+                          className={`h-1.5 rounded-full transition-all duration-300 ${
+                            dl.status === 'completed' ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-sky-500 dark:bg-sky-400'
+                          }`}
+                          style={{ width: `${dl.progress}%` }}
+                        ></div>
+                      </div>
                     )}
                   </div>
-
-                  {/* Progressive progress bar */}
-                  {(dl.status === 'downloading' || dl.status === 'completed') && (
-                    <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                      <div
-                        className={`h-1.5 rounded-full transition-all duration-300 ${
-                          dl.status === 'completed' ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-sky-500 dark:bg-sky-400'
-                        }`}
-                        style={{ width: `${dl.progress}%` }}
-                      ></div>
-                    </div>
-                  )}
-                </div>
-              ))}
+                ))}
 
               {/* Uploaded Local Files */}
-              {uploadedFiles.map((file) => {
+              {fileFilter !== 'failed' && uploadedFiles.map((file) => {
                 const mappedKw = keywordMappings[file.name] || [];
                 const isAligned = mappedKw.length > 0;
                 
