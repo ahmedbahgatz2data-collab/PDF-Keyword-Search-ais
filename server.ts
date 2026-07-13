@@ -60,91 +60,115 @@ app.post('/api/fetch-pdf', async (req, res) => {
         origin = parsed.origin;
       } catch (e) {}
 
+      let fetchedWithStealth = false;
+
       if (stealth) {
-        const scraper = await initGotScraping();
-        if (!scraper) {
-          throw new Error('Stealth Engine (got-scraping) could not be initialized on the server.');
-        }
-
-        addLog(`Configuring anti-fingerprinting profile (Chrome/Edge, Windows/MacOS)...`);
-        
-        const options: any = {
-          url: currentUrl,
-          http2: true,
-          followRedirect: false,
-          headerGeneratorOptions: {
-            browsers: ['chrome', 'edge'],
-            devices: ['desktop'],
-            operatingSystems: ['windows', 'macos']
-          },
-          headers: {
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Upgrade-Insecure-Requests': '1',
-            'Cache-Control': 'max-age=0',
-            ...(origin ? { 'Referer': origin + '/' } : {})
-          },
-          responseType: 'buffer',
-          retry: { limit: 1 } // prevent hanging on bad connections
-        };
-
-        const response = await scraper(options);
-        addLog(`Response Status: ${response.statusCode}`);
-
-        const isRedirect = response.statusCode >= 300 && response.statusCode < 400;
-        const location = response.headers.location;
-
-        if (isRedirect && location) {
-          const nextUrl = new URL(location, currentUrl).href;
-          addLog(`Redirect detected (HTTP ${response.statusCode}) -> Redirecting to: ${nextUrl}`);
-          currentUrl = nextUrl;
-          continue;
-        }
-
-        if (response.statusCode >= 400) {
-          throw new Error(`Server returned HTTP Error Status: ${response.statusCode}`);
-        }
-
-        finalBuffer = response.rawBody || response.body;
-        finalHeaders = response.headers;
-        break;
-
-      } else {
-        // Non-stealth mode (standard fetch)
-        addLog(`Performing standard HTTP fetch...`);
-        const response = await fetch(currentUrl, {
-          method: 'GET',
-          redirect: 'manual', // manual redirect tracking so we can show logs
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept': 'application/pdf, */*',
-            ...(origin ? { 'Referer': origin + '/' } : {})
+        try {
+          const scraper = await initGotScraping();
+          if (!scraper) {
+            throw new Error('Stealth Engine (got-scraping) could not be initialized on the server.');
           }
-        });
 
-        addLog(`Response Status: ${response.status}`);
+          addLog(`Configuring anti-fingerprinting profile (Chrome/Edge, Windows/MacOS)...`);
+          
+          const options: any = {
+            url: currentUrl,
+            http2: true,
+            followRedirect: false,
+            headerGeneratorOptions: {
+              browsers: ['chrome', 'edge'],
+              devices: ['desktop'],
+              operatingSystems: ['windows', 'macos']
+            },
+            headers: {
+              'Accept-Language': 'en-US,en;q=0.9',
+              'Upgrade-Insecure-Requests': '1',
+              'Cache-Control': 'max-age=0',
+              ...(origin ? { 'Referer': origin + '/' } : {})
+            },
+            responseType: 'buffer',
+            retry: { limit: 0 }, // prevent hanging on bad connections
+            timeout: {
+              request: 15000 // 15 seconds timeout
+            }
+          };
 
-        const isRedirect = response.status >= 300 && response.status < 400;
-        const location = response.headers.get('location');
+          const response = await scraper(options);
+          addLog(`Response Status (Stealth): ${response.statusCode}`);
 
-        if (isRedirect && location) {
-          const nextUrl = new URL(location, currentUrl).href;
-          addLog(`Redirect detected (HTTP ${response.status}) -> Redirecting to: ${nextUrl}`);
-          currentUrl = nextUrl;
-          continue;
+          const isRedirect = response.statusCode >= 300 && response.statusCode < 400;
+          const location = response.headers.location;
+
+          if (isRedirect && location) {
+            const nextUrl = new URL(location, currentUrl).href;
+            addLog(`Redirect detected (HTTP ${response.statusCode}) -> Redirecting to: ${nextUrl}`);
+            currentUrl = nextUrl;
+            continue;
+          }
+
+          if (response.statusCode >= 400) {
+            throw new Error(`Server returned HTTP Error Status: ${response.statusCode}`);
+          }
+
+          finalBuffer = response.rawBody || response.body;
+          finalHeaders = response.headers;
+          fetchedWithStealth = true;
+          break;
+        } catch (stealthErr: any) {
+          addLog(`⚠️ Stealth fetch failed or timed out: ${stealthErr.message || stealthErr}. Falling back to standard fetch...`);
         }
+      }
 
-        if (response.status >= 400) {
-          throw new Error(`Server returned HTTP Error Status: ${response.status}`);
+      if (!stealth || !fetchedWithStealth) {
+        // Non-stealth mode (standard fetch)
+        addLog(`Performing standard HTTP fetch with timeout...`);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 15000); // 15 seconds timeout
+
+        try {
+          const response = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual', // manual redirect tracking so we can show logs
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              'Accept': 'application/pdf, */*',
+              ...(origin ? { 'Referer': origin + '/' } : {})
+            },
+            signal: controller.signal
+          });
+          clearTimeout(timeoutId);
+
+          addLog(`Response Status: ${response.status}`);
+
+          const isRedirect = response.status >= 300 && response.status < 400;
+          const location = response.headers.get('location');
+
+          if (isRedirect && location) {
+            const nextUrl = new URL(location, currentUrl).href;
+            addLog(`Redirect detected (HTTP ${response.status}) -> Redirecting to: ${nextUrl}`);
+            currentUrl = nextUrl;
+            continue;
+          }
+
+          if (response.status >= 400) {
+            throw new Error(`Server returned HTTP Error Status: ${response.status}`);
+          }
+
+          const arrayBuffer = await response.arrayBuffer();
+          finalBuffer = Buffer.from(arrayBuffer);
+          
+          // Convert headers to plain object
+          response.headers.forEach((value, key) => {
+            finalHeaders[key] = value;
+          });
+          break;
+        } catch (fetchErr: any) {
+          clearTimeout(timeoutId);
+          if (fetchErr.name === 'AbortError') {
+            throw new Error('Standard fetch timed out after 15 seconds.');
+          }
+          throw fetchErr;
         }
-
-        const arrayBuffer = await response.arrayBuffer();
-        finalBuffer = Buffer.from(arrayBuffer);
-        
-        // Convert headers to plain object
-        response.headers.forEach((value, key) => {
-          finalHeaders[key] = value;
-        });
-        break;
       }
     }
 
