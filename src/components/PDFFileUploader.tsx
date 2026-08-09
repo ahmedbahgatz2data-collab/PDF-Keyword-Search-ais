@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Upload, File, Trash2, AlertTriangle, CheckCircle, FileUp, Loader2, RotateCcw } from 'lucide-react';
+import { Upload, File, Trash2, AlertTriangle, CheckCircle, FileUp, Loader2, RotateCcw, Pause, XCircle, Play } from 'lucide-react';
 import { KeywordMapping, ActiveDownload } from '../types';
 
 interface PDFFileUploaderProps {
@@ -11,6 +11,12 @@ interface PDFFileUploaderProps {
   onRemoveDownload?: (id: string) => void;
   onRetryDownload?: (id: string) => void;
   onRetryAllFailed?: () => void;
+  onClearAllFiles?: () => void;
+  isDownloadsPaused?: boolean;
+  onPauseDownloads?: () => void;
+  onResumeDownloads?: () => void;
+  onCancelDownloads?: () => void;
+  fileUrls?: Record<string, string>;
 }
 
 export default function PDFFileUploader({
@@ -22,6 +28,12 @@ export default function PDFFileUploader({
   onRemoveDownload,
   onRetryDownload,
   onRetryAllFailed,
+  onClearAllFiles,
+  isDownloadsPaused = false,
+  onPauseDownloads,
+  onResumeDownloads,
+  onCancelDownloads,
+  fileUrls = {},
 }: PDFFileUploaderProps) {
   const [dragActive, setDragActive] = useState(false);
   const [fileFilter, setFileFilter] = useState<'all' | 'succeeded' | 'failed'>('all');
@@ -150,13 +162,20 @@ export default function PDFFileUploader({
                 <span>إعادة محاولة الكل (Retry All Failed)</span>
               </button>
             )}
-            {uploadedFiles.length > 0 && (
+            {(uploadedFiles.length > 0 || activeDownloads.length > 0) && (
               <button
-                onClick={() => onFilesChange([])}
-                className="text-xs text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors flex items-center gap-1 cursor-pointer font-semibold"
+                onClick={() => {
+                  if (onClearAllFiles) {
+                    onClearAllFiles();
+                  } else {
+                    onFilesChange([]);
+                  }
+                }}
+                className="text-xs text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 bg-rose-50 dark:bg-rose-950/20 px-2.5 py-1.5 rounded-xl border border-rose-100 dark:border-rose-900/30 transition-all flex items-center gap-1 cursor-pointer font-bold hover:scale-102 hover:border-rose-200 dark:hover:border-rose-800"
+                title="مسح جميع ملفات الـ PDF المرفوعة والمحملة من الروابط"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Clear Files</span>
+                <span>مسح جميع ملفات الـ PDF</span>
               </button>
             )}
           </div>
@@ -224,7 +243,7 @@ export default function PDFFileUploader({
               ></div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between text-xs gap-2">
+            <div className="flex flex-wrap items-center justify-between text-xs gap-3">
               <div className="flex items-center gap-3">
                 <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
@@ -243,6 +262,40 @@ export default function PDFFileUploader({
                   </span>
                 )}
               </div>
+
+              {/* Pause & Cancel Controls */}
+              {pendingOrDownloading > 0 && (
+                <div className="flex items-center gap-2">
+                  {isDownloadsPaused ? (
+                    <button
+                      onClick={onResumeDownloads}
+                      className="px-2.5 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/40 rounded-xl text-[11px] font-bold transition-all hover:bg-emerald-100 dark:hover:bg-emerald-950/50 flex items-center gap-1 cursor-pointer shadow-sm hover:scale-102"
+                      title="استئناف عمليات التحميل المتوقفة"
+                    >
+                      <Play className="w-3 h-3 fill-emerald-700/10" />
+                      <span>استئناف (Resume)</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={onPauseDownloads}
+                      className="px-2.5 py-1.5 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800/40 rounded-xl text-[11px] font-bold transition-all hover:bg-amber-100 dark:hover:bg-amber-950/50 flex items-center gap-1 cursor-pointer shadow-sm hover:scale-102"
+                      title="إيقاف عمليات التحميل مؤقتاً"
+                    >
+                      <Pause className="w-3 h-3" />
+                      <span>إيقاف مؤقت (Pause)</span>
+                    </button>
+                  )}
+
+                  <button
+                    onClick={onCancelDownloads}
+                    className="px-2.5 py-1.5 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40 rounded-xl text-[11px] font-bold transition-all hover:bg-rose-100 dark:hover:bg-rose-950/50 flex items-center gap-1 cursor-pointer shadow-sm hover:scale-102"
+                    title="إلغاء جميع التحميلات الجارية والمنتظرة"
+                  >
+                    <XCircle className="w-3 h-3" />
+                    <span>إلغاء (Cancel)</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -353,7 +406,17 @@ export default function PDFFileUploader({
 
               {/* Uploaded Local Files */}
               {fileFilter !== 'failed' && uploadedFiles.map((file) => {
-                const mappedKw = keywordMappings[file.name] || [];
+                const originalUrl = fileUrls[file.name];
+                let mappedKw = keywordMappings[file.name] || [];
+                if (originalUrl && keywordMappings[originalUrl]) {
+                  const merged = [...mappedKw];
+                  keywordMappings[originalUrl].forEach(kw => {
+                    if (!merged.includes(kw)) {
+                      merged.push(kw);
+                    }
+                  });
+                  mappedKw = merged;
+                }
                 const isAligned = mappedKw.length > 0;
                 
                 return (

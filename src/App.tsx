@@ -1,12 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { SearchResult, KeywordMapping, SearchProgress, SearchSession, ActiveDownload } from './types';
 import { extractTextFromPDF } from './utils/pdfParser';
 import KeywordManager from './components/KeywordManager';
 import PDFFileUploader from './components/PDFFileUploader';
 import RemotePDFLoader from './components/RemotePDFLoader';
 import SearchResultsTable from './components/SearchResultsTable';
-import { Play, RotateCcw, FileSearch, Search, Cpu, Sparkles, CheckCircle2, Shield, ShieldAlert, Sun, Moon } from 'lucide-react';
+import { Play, RotateCcw, FileSearch, Search, Cpu, Sparkles, CheckCircle2, Shield, ShieldAlert, Sun, Moon, Pause, XCircle, Download, Eye, EyeOff } from 'lucide-react';
 import { motion } from 'motion/react';
+import { storePDF, getAllPDFs, deletePDF, clearAllPDFs } from './utils/pdfStore';
 
 export default function App() {
   // Application State
@@ -15,7 +16,58 @@ export default function App() {
     return saved ? JSON.parse(saved) : {};
   });
   const [pdfFiles, setPdfFiles] = useState<File[]>([]);
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+
+  // Load files from IndexedDB on startup
+  useEffect(() => {
+    const loadStoredFiles = async () => {
+      try {
+        const stored = await getAllPDFs();
+        if (stored && stored.length > 0) {
+          const files = stored.map(s => {
+            try {
+              return new File([s.blob], s.name, { type: 'application/pdf' });
+            } catch (e) {
+              const file = new Blob([s.blob], { type: 'application/pdf' }) as any;
+              Object.defineProperty(file, 'name', {
+                value: s.name,
+                writable: false,
+                configurable: true
+              });
+              return file as File;
+            }
+          });
+          setPdfFiles(files);
+        }
+      } catch (error) {
+        console.error('Failed to load files from IndexedDB:', error);
+      }
+    };
+    loadStoredFiles();
+  }, []);
+
+  const handleFilesChange = async (newFiles: File[]) => {
+    try {
+      // Find removed files
+      const removed = pdfFiles.filter(f => !newFiles.some(nf => nf.name === f.name));
+      for (const f of removed) {
+        await deletePDF(f.name);
+      }
+      
+      // Find added files
+      const added = newFiles.filter(nf => !pdfFiles.some(f => f.name === nf.name));
+      for (const f of added) {
+        await storePDF(f.name, f);
+      }
+    } catch (e) {
+      console.error('Error syncing file changes with IndexedDB:', e);
+    }
+    setPdfFiles(newFiles);
+  };
+
+  const [searchResults, setSearchResults] = useState<SearchResult[]>(() => {
+    const saved = localStorage.getItem('pdf_scraper_search_results');
+    return saved ? JSON.parse(saved) : [];
+  });
   const [isSearching, setIsSearching] = useState(false);
   const [isStealth, setIsStealth] = useState<boolean>(() => {
     const saved = localStorage.getItem('pdf_scraper_stealth_mode');
@@ -29,6 +81,14 @@ export default function App() {
     const saved = localStorage.getItem('pdf_scraper_file_urls');
     return saved ? JSON.parse(saved) : {};
   });
+  const [isExactMatch, setIsExactMatch] = useState<boolean>(() => {
+    const saved = localStorage.getItem('pdf_scraper_exact_match');
+    return saved !== null ? saved === 'true' : false;
+  });
+
+  useEffect(() => {
+    localStorage.setItem('pdf_scraper_exact_match', String(isExactMatch));
+  }, [isExactMatch]);
 
   const [progress, setProgress] = useState<SearchProgress>({
     total: 0,
@@ -37,8 +97,40 @@ export default function App() {
     percentage: 0,
   });
 
-  const [activeDownloads, setActiveDownloads] = useState<ActiveDownload[]>([]);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [activeDownloads, setActiveDownloads] = useState<ActiveDownload[]>(() => {
+    const saved = localStorage.getItem('pdf_scraper_active_downloads');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as ActiveDownload[];
+        return parsed.map(dl => {
+          if (dl.status === 'pending' || dl.status === 'downloading') {
+            return {
+              ...dl,
+              status: 'failed',
+              error: 'Download interrupted by page refresh (تم قطع التحميل بسبب تحديث الصفحة)'
+            };
+          }
+          return dl;
+        });
+      } catch (e) {
+        return [];
+      }
+    }
+    return [];
+  });
+   const [isDownloading, setIsDownloading] = useState(false);
+
+  // Download Control State & Refs
+  const [isDownloadsPaused, setIsDownloadsPaused] = useState(false);
+  const downloadsPausedRef = useRef(false);
+  const downloadsCancelledRef = useRef(false);
+  const downloadAbortControllers = useRef<Record<string, AbortController>>({});
+
+  // Search Control State & Refs
+  const [isSearchingPaused, setIsSearchingPaused] = useState(false);
+  const searchingPausedRef = useRef(false);
+  const searchingCancelledRef = useRef(false);
+  const [showResultsTable, setShowResultsTable] = useState<boolean>(true);
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
     const saved = localStorage.getItem('pdf_scraper_dark_mode');
     return saved !== null ? saved === 'true' : true;
@@ -57,6 +149,20 @@ export default function App() {
     localStorage.setItem('pdf_scraper_dark_mode', String(isDarkMode));
   }, [isDarkMode]);
 
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      localStorage.setItem('pdf_scraper_search_results', JSON.stringify(searchResults));
+    }, 1000);
+    return () => clearTimeout(handler);
+  }, [searchResults]);
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      localStorage.setItem('pdf_scraper_active_downloads', JSON.stringify(activeDownloads));
+    }, 1000);
+    return () => clearTimeout(handler);
+  }, [activeDownloads]);
+
   const formatFileSize = (bytes: number) => {
     if (bytes === 0) return '0 B';
     const k = 1024;
@@ -65,190 +171,26 @@ export default function App() {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
-  const downloadRemotePDFs = async (urls: string[]) => {
-    if (urls.length === 0) return [];
-
-    // Filter valid URLs
-    const urlsToProcess = urls.map(u => u.trim()).filter(u => u.length > 3);
-    if (urlsToProcess.length === 0) return [];
-
-    setIsDownloading(true);
-
-    // Initialize in active downloads state
-    const newDownloads: ActiveDownload[] = urlsToProcess.map(url => {
-      let formattedUrl = url;
-      if (!/^https?:\/\//i.test(formattedUrl)) {
-        formattedUrl = `https://${formattedUrl}`;
-      }
-      return {
-        id: `download-${Date.now()}-${Math.random()}`,
-        url: formattedUrl,
-        name: formattedUrl,
-        status: 'pending',
-        progress: 0,
-      };
-    });
-
-
-    setActiveDownloads(prev => [...prev, ...newDownloads]);
-    let successCount = 0;
-    let failCount = 0;
-
-    const downloadPromises = newDownloads.map(async (dl, index) => {
-
-      // Set status to downloading
+  const executeDownload = async (dl: ActiveDownload): Promise<{ success: boolean; file?: File }> => {
+    if (downloadsCancelledRef.current) {
       setActiveDownloads(prev =>
-        prev.map(item =>
-          item.id === dl.id ? { ...item, status: 'downloading', progress: 10 } : item
-        )
+        prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل (Download Cancelled)' } : item)
       );
+      return { success: false };
+    }
 
-      // Simulate a progressive progress bar while fetching
-      let currentProgress = 10;
-      const progressInterval = setInterval(() => {
-        if (currentProgress < 90) {
-          currentProgress += Math.floor(Math.random() * 8) + 4;
-          if (currentProgress > 90) currentProgress = 90;
-          setActiveDownloads(prev =>
-            prev.map(item =>
-              item.id === dl.id && item.status === 'downloading'
-                ? { ...item, progress: currentProgress }
-                : item
-            )
-          );
-        }
-      }, 400);
-
-      try {
-        const response = await fetch('/api/fetch-pdf', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            url: dl.url,
-            stealth: isStealth
-          })
-        });
-
-        const data = await response.json();
-
-        clearInterval(progressInterval);
-
-        if (data.logs && Array.isArray(data.logs)) {
-        }
-
-        if (!response.ok || !data.success) {
-          throw new Error(data.error || `HTTP ${response.status}`);
-        }
-
-
-        // Convert base64 back to Blob
-        const binaryString = window.atob(data.pdfBase64);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let idx = 0; idx < len; idx++) {
-          bytes[idx] = binaryString.charCodeAt(idx);
-        }
-        
-        const pdfBlob = new Blob([bytes], { type: 'application/pdf' });
-        
-        const createPdfFile = (blob: Blob, name: string): File => {
-          try {
-            return new File([blob], name, { type: 'application/pdf' });
-          } catch (e) {
-            const file = new Blob([blob], { type: 'application/pdf' }) as any;
-            Object.defineProperty(file, 'name', {
-              value: name,
-              writable: false,
-              configurable: true
-            });
-            return file as File;
-          }
-        };
-
-        const resolvedName = data.filename || dl.url;
-        const pdfFile = createPdfFile(pdfBlob, resolvedName);
-
-        // Track Name-to-URL associations
-        setFileUrls(prev => {
-          const updated = { ...prev, [resolvedName]: dl.url };
-          localStorage.setItem('pdf_scraper_file_urls', JSON.stringify(updated));
-          return updated;
-        });
-
-        // Update active downloads status to completed
-        setActiveDownloads(prev =>
-          prev.map(item =>
-            item.id === dl.id ? { ...item, status: 'completed', progress: 100, name: resolvedName, size: data.size } : item
-          )
-        );
-
-        // Append to pdfFiles
-        setPdfFiles(prev => {
-          if (prev.some(f => f.name === pdfFile.name)) return prev;
-          return [...prev, pdfFile];
-        });
-
-        // Copy mapping if resolved name is different
-        setKeywordMappings(prev => {
-          const updated = { ...prev };
-          const originalUrlMapping = updated[dl.url];
-          if (originalUrlMapping && resolvedName !== dl.url) {
-            if (!updated[resolvedName]) {
-              updated[resolvedName] = [];
-            }
-            originalUrlMapping.forEach(kw => {
-              if (!updated[resolvedName].includes(kw)) {
-                updated[resolvedName].push(kw);
-              }
-            });
-          }
-          return updated;
-        });
-
-        successCount++;
-
-        return { success: true, url: dl.url, file: pdfFile };
-
-      } catch (err: any) {
-        clearInterval(progressInterval);
-        const errMsg = err.message || 'Error downloading file';
-        
-        setActiveDownloads(prev =>
-          prev.map(item =>
-            item.id === dl.id ? { ...item, status: 'failed', error: errMsg } : item
-          )
-        );
-
-        failCount++;
-
-        return { success: false, url: dl.url, error: errMsg };
-      }
-    });
-
-    const results = await Promise.all(downloadPromises);
-    
-    setIsDownloading(false);
-    return results;
-  };
-
-  const removeDownload = (id: string) => {
-    setActiveDownloads(prev => prev.filter(item => item.id !== id));
-  };
-
-  const retryDownload = async (id: string) => {
-    const dl = activeDownloads.find(item => item.id === id);
-    if (!dl) return;
-
+    // Set status to downloading
     setActiveDownloads(prev =>
       prev.map(item =>
-        item.id === id ? { ...item, status: 'downloading', progress: 10, error: undefined } : item
+        item.id === dl.id ? { ...item, status: 'downloading', progress: 10, error: undefined } : item
       )
     );
 
-    setIsDownloading(true);
+    // Create abort controller
+    const controller = new AbortController();
+    downloadAbortControllers.current[dl.id] = controller;
 
+    // Simulate a progressive progress bar while fetching
     let currentProgress = 10;
     const progressInterval = setInterval(() => {
       if (currentProgress < 90) {
@@ -256,7 +198,7 @@ export default function App() {
         if (currentProgress > 90) currentProgress = 90;
         setActiveDownloads(prev =>
           prev.map(item =>
-            item.id === id && item.status === 'downloading'
+            item.id === dl.id && item.status === 'downloading'
               ? { ...item, progress: currentProgress }
               : item
           )
@@ -273,7 +215,8 @@ export default function App() {
         body: JSON.stringify({
           url: dl.url,
           stealth: isStealth
-        })
+        }),
+        signal: controller.signal
       });
 
       const data = await response.json();
@@ -283,6 +226,7 @@ export default function App() {
         throw new Error(data.error || `HTTP ${response.status}`);
       }
 
+      // Convert base64 back to Blob
       const binaryString = window.atob(data.pdfBase64);
       const len = binaryString.length;
       const bytes = new Uint8Array(len);
@@ -309,23 +253,30 @@ export default function App() {
       const resolvedName = data.filename || dl.url;
       const pdfFile = createPdfFile(pdfBlob, resolvedName);
 
+      // Store in IndexedDB
+      await storePDF(resolvedName, pdfBlob);
+
+      // Track Name-to-URL associations
       setFileUrls(prev => {
         const updated = { ...prev, [resolvedName]: dl.url };
         localStorage.setItem('pdf_scraper_file_urls', JSON.stringify(updated));
         return updated;
       });
 
+      // Update active downloads status to completed
       setActiveDownloads(prev =>
         prev.map(item =>
-          item.id === id ? { ...item, status: 'completed', progress: 100, name: resolvedName, size: data.size } : item
+          item.id === dl.id ? { ...item, status: 'completed', progress: 100, name: resolvedName, size: data.size } : item
         )
       );
 
+      // Append to pdfFiles
       setPdfFiles(prev => {
         if (prev.some(f => f.name === pdfFile.name)) return prev;
         return [...prev, pdfFile];
       });
 
+      // Copy mapping if resolved name is different
       setKeywordMappings(prev => {
         const updated = { ...prev };
         const originalUrlMapping = updated[dl.url];
@@ -338,28 +289,134 @@ export default function App() {
               updated[resolvedName].push(kw);
             }
           });
+          // Remove the temporary URL mapping now that the file is downloaded and mapped to its real file name
+          delete updated[dl.url];
         }
         return updated;
       });
 
+      return { success: true, file: pdfFile };
+
     } catch (err: any) {
       clearInterval(progressInterval);
+      if (err.name === 'AbortError') {
+        setActiveDownloads(prev =>
+          prev.map(item =>
+            item.id === dl.id ? { ...item, status: 'pending', progress: 0, error: undefined } : item
+          )
+        );
+        return { success: false };
+      }
       const errMsg = err.message || 'Error downloading file';
       
       setActiveDownloads(prev =>
         prev.map(item =>
-          item.id === id ? { ...item, status: 'failed', error: errMsg } : item
+          item.id === dl.id ? { ...item, status: 'failed', error: errMsg } : item
         )
       );
+
+      return { success: false };
     } finally {
-      setActiveDownloads(prev => {
-        const hasActive = prev.some(item => item.id !== id && (item.status === 'downloading' || item.status === 'pending'));
-        if (!hasActive) {
-          setIsDownloading(false);
-        }
-        return prev;
-      });
+      clearInterval(progressInterval);
+      delete downloadAbortControllers.current[dl.id];
     }
+  };
+
+  const downloadRemotePDFs = async (urls: string[]) => {
+    if (urls.length === 0) return [];
+
+    // Filter out already processed or processing URLs to prevent duplicates
+    const existingUrls = new Set(
+      activeDownloads
+        .filter(dl => dl.status === 'completed' || dl.status === 'downloading' || dl.status === 'pending')
+        .map(dl => dl.url.trim().toLowerCase())
+    );
+
+    const urlsToProcess = urls
+      .map(u => u.trim())
+      .filter(u => u.length > 3)
+      .map(url => {
+        let formattedUrl = url;
+        if (!/^https?:\/\//i.test(formattedUrl)) {
+          formattedUrl = `https://${formattedUrl}`;
+        }
+        return formattedUrl;
+      })
+      .filter(formattedUrl => !existingUrls.has(formattedUrl.toLowerCase()));
+
+    if (urlsToProcess.length === 0) {
+      return [];
+    }
+
+    setIsDownloading(true);
+    setIsDownloadsPaused(false);
+    downloadsPausedRef.current = false;
+    downloadsCancelledRef.current = false;
+
+    // Initialize in active downloads state
+    const newDownloads: ActiveDownload[] = urlsToProcess.map(url => {
+      return {
+        id: `download-${Date.now()}-${Math.random()}`,
+        url: url,
+        name: url,
+        status: 'pending',
+        progress: 0,
+      };
+    });
+
+    setActiveDownloads(prev => [...prev, ...newDownloads]);
+
+    // Maximum speed: trigger all downloads fully in parallel!
+    const downloadPromises = newDownloads.map(async (dl) => {
+      if (downloadsCancelledRef.current) {
+        setActiveDownloads(prev =>
+          prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل' } : item)
+        );
+        return;
+      }
+
+      while (downloadsPausedRef.current) {
+        if (downloadsCancelledRef.current) {
+          setActiveDownloads(prev =>
+            prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل' } : item)
+          );
+          return;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+
+      await executeDownload(dl);
+    });
+
+    await Promise.all(downloadPromises);
+
+    setIsDownloading(false);
+    return [];
+  };
+
+  const removeDownload = (id: string) => {
+    setActiveDownloads(prev => prev.filter(item => item.id !== id));
+  };
+
+  const retryDownload = async (id: string) => {
+    const dl = activeDownloads.find(item => item.id === id);
+    if (!dl) return;
+
+    setIsDownloading(true);
+    setIsDownloadsPaused(false);
+    downloadsPausedRef.current = false;
+    downloadsCancelledRef.current = false;
+
+    await executeDownload(dl);
+    
+    // Check if there are other downloads active
+    setActiveDownloads(prev => {
+      const hasActive = prev.some(item => item.status === 'downloading' || item.status === 'pending');
+      if (!hasActive) {
+        setIsDownloading(false);
+      }
+      return prev;
+    });
   };
 
   const retryAllFailed = async () => {
@@ -367,13 +424,175 @@ export default function App() {
     if (failed.length === 0) return;
 
     setIsDownloading(true);
-    await Promise.all(failed.map(dl => retryDownload(dl.id)));
+    setIsDownloadsPaused(false);
+    downloadsPausedRef.current = false;
+    downloadsCancelledRef.current = false;
+
+    // Reset failed to pending
+    setActiveDownloads(prev =>
+      prev.map(item => item.status === 'failed' ? { ...item, status: 'pending', error: undefined } : item)
+    );
+
+    const downloadPromises = failed.map(async (dl) => {
+      if (downloadsCancelledRef.current) {
+        setActiveDownloads(prev =>
+          prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل' } : item)
+        );
+        return;
+      }
+
+      while (downloadsPausedRef.current) {
+        if (downloadsCancelledRef.current) {
+          setActiveDownloads(prev =>
+            prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل' } : item)
+          );
+          return;
+        }
+        await new Promise(r => setTimeout(r, 100));
+      }
+
+      await executeDownload(dl);
+    });
+
+    await Promise.all(downloadPromises);
+
+    setIsDownloading(false);
+  };
+
+  // Download Control Functions
+  const pauseDownloads = () => {
+    setIsDownloadsPaused(true);
+    downloadsPausedRef.current = true;
+    
+    // Abort active fetches so they can resume later
+    (Object.values(downloadAbortControllers.current) as AbortController[]).forEach(controller => controller.abort());
+    downloadAbortControllers.current = {};
+
+    setActiveDownloads(prev =>
+      prev.map(item =>
+        item.status === 'downloading' || item.status === 'pending'
+          ? { ...item, status: 'pending', error: undefined }
+          : item
+      )
+    );
+  };
+
+  const resumeDownloads = async () => {
+    setIsDownloadsPaused(false);
+    downloadsPausedRef.current = false;
+    downloadsCancelledRef.current = false;
+
+    const pending = activeDownloads.filter(dl => dl.status === 'pending');
+    if (pending.length > 0) {
+      setIsDownloading(true);
+      const downloadPromises = pending.map(async (dl) => {
+        if (downloadsCancelledRef.current) return;
+        while (downloadsPausedRef.current) {
+          await new Promise(r => setTimeout(r, 100));
+        }
+        await executeDownload(dl);
+      });
+      await Promise.all(downloadPromises);
+      setIsDownloading(false);
+    }
+  };
+
+  const cancelDownloads = () => {
+    downloadsCancelledRef.current = true;
+    downloadsPausedRef.current = false;
+    setIsDownloadsPaused(false);
+    setIsDownloading(false);
+
+    // Abort all active fetch requests
+    (Object.values(downloadAbortControllers.current) as AbortController[]).forEach(controller => controller.abort());
+    downloadAbortControllers.current = {};
+
+    // Clear abort controller storage
+    downloadAbortControllers.current = {};
+
+    // Mark pending or downloading files as cancelled/failed
+    setActiveDownloads(prev =>
+      prev.map(item =>
+        item.status === 'downloading' || item.status === 'pending'
+          ? { ...item, status: 'failed', error: 'تم إلغاء التحميل من قبل المستخدم (Cancelled by user)' }
+          : item
+      )
+    );
+  };
+
+  // Search/Analysis Control Functions
+  const pauseSearch = () => {
+    setIsSearchingPaused(true);
+    searchingPausedRef.current = true;
+    setProgress(prev => ({
+      ...prev,
+      statusText: 'تم الإيقاف المؤقت لعملية التحليل (Analysis Paused)',
+    }));
+  };
+
+  const resumeSearch = () => {
+    setIsSearchingPaused(false);
+    searchingPausedRef.current = false;
+    setProgress(prev => ({
+      ...prev,
+      statusText: 'جاري استئناف التحليل... (Resuming analysis...)',
+    }));
+  };
+
+  const cancelSearch = () => {
+    searchingCancelledRef.current = true;
+    searchingPausedRef.current = false;
+    setIsSearchingPaused(false);
+    setIsSearching(false);
+    setProgress(prev => ({
+      ...prev,
+      statusText: 'تم إلغاء عملية تحليل المستندات (Analysis Cancelled)',
+    }));
+  };
+
+  const clearAllFilesAndDownloads = async () => {
+    setPdfFiles([]);
+    setActiveDownloads([]);
+    setSearchResults([]);
+    setProgress({
+      total: 0,
+      current: 0,
+      statusText: '',
+      percentage: 0,
+    });
+    localStorage.removeItem('pdf_scraper_search_results');
+    localStorage.removeItem('pdf_scraper_active_downloads');
+    await clearAllPDFs();
   };
 
   // Automatically persist keywordMappings whenever they change
   useEffect(() => {
     localStorage.setItem('pdf_scraper_keyword_mappings', JSON.stringify(keywordMappings));
   }, [keywordMappings]);
+
+  const handleMappingsChange = (newMappings: KeywordMapping) => {
+    const updated = { ...newMappings };
+
+    // Resolve any mappings defined for original URLs to their downloaded resolved filenames
+    Object.entries(fileUrls).forEach(([resolvedName, originalUrl]) => {
+      const url = originalUrl as string;
+      const urlMapping = updated[url];
+      if (urlMapping && urlMapping.length > 0) {
+        if (!updated[resolvedName]) {
+          updated[resolvedName] = [];
+        }
+        urlMapping.forEach(kw => {
+          if (!updated[resolvedName].includes(kw)) {
+            updated[resolvedName].push(kw);
+          }
+        });
+        // Remove the original URL mapping now that the file is downloaded and mapped to its real file name
+        delete updated[url];
+      }
+    });
+
+    setKeywordMappings(updated);
+  };
 
   const downloadResultsTxt = (resultsToDownload = searchResults) => {
     if (resultsToDownload.length === 0) return;
@@ -399,128 +618,259 @@ export default function App() {
   const startKeywordSearch = async () => {
     if (pdfFiles.length === 0) return;
     
+    // Robust normalization function for space, hyphen, underscore, slash, and comma-vs-dot insensitive matching
+    const normalizeForSearch = (str: string): string => {
+      return str
+        .toLowerCase()
+        .replace(/[\s\-_/\\]/g, '') // Remove spaces, hyphens, underscores, slashes, and backslashes
+        .replace(/,/g, '.');       // Normalize commas to dots for decimal matching
+    };
+
+    // Filter files to only process those with mapped keywords
+    const filesToSearch = pdfFiles.filter(file => {
+      const originalUrl = fileUrls[file.name];
+      let keywords = keywordMappings[file.name] || [];
+      if (originalUrl && keywordMappings[originalUrl]) {
+        const merged = [...keywords];
+        keywordMappings[originalUrl].forEach(kw => {
+          if (!merged.includes(kw)) {
+            merged.push(kw);
+          }
+        });
+        keywords = merged;
+      }
+      return keywords.length > 0;
+    });
+
+    if (filesToSearch.length === 0) {
+      setProgress({
+        total: 0,
+        current: 0,
+        statusText: 'لم يتم البدء: لا توجد ملفات تحتوي على كلمات دلالية مبرمجة حالياً (No files have mapped keywords).',
+        percentage: 0,
+      });
+      return;
+    }
+
     setIsSearching(true);
+    setIsSearchingPaused(false);
+    searchingPausedRef.current = false;
+    searchingCancelledRef.current = false;
     setSearchResults([]);
     
-    const totalFiles = pdfFiles.length;
+    const totalFiles = filesToSearch.length;
 
     setProgress({
       total: totalFiles,
       current: 0,
-      statusText: 'Starting parallel search process...',
+      statusText: 'Starting search process...',
       percentage: 0,
     });
 
     let completedCount = 0;
+    const finalMergedResults: SearchResult[] = [];
 
-    const searchPromises = pdfFiles.map(async (file) => {
-      const keywords = keywordMappings[file.name];
-      const fileResults: SearchResult[] = [];
+    // Search with an optimal concurrency limit of 8 to process files concurrently for maximum speed
+    const CONCURRENCY_LIMIT = 8;
+    let nextIndex = 0;
 
-      // Scenario: No keywords mapped for this uploaded PDF file
-      if (!keywords || keywords.length === 0) {
-        fileResults.push({
-          id: `${file.name}-nokeyword-${Date.now()}-${Math.random()}`,
-          filename: file.name,
-          keyword: '-',
-          status: 'NO KEYWORD',
-          context: '-',
-        });
-      } else {
-        // Extract text pages from PDF
-        const pages = await extractTextFromPDF(file);
+    const searchWorker = async () => {
+      while (nextIndex < filesToSearch.length) {
+        // 1. Check for cancel
+        if (searchingCancelledRef.current) {
+          break;
+        }
 
-        // Scenario: Failed to load/parse the PDF file
-        if (pages === null) {
-          keywords.forEach((kw) => {
-            fileResults.push({
-              id: `${file.name}-${kw}-loaderror-${Date.now()}-${Math.random()}`,
-              filename: file.name,
-              keyword: kw,
-              status: 'LOAD ERROR',
-              context: '-',
-            });
-          });
-        } else {
-          // Process and search mapped keywords in the pages
-          keywords.forEach((keyword) => {
-            let isFound = false;
+        // 2. Check for pause (wait loop)
+        while (searchingPausedRef.current) {
+          if (searchingCancelledRef.current) {
+            break;
+          }
+          await new Promise(r => setTimeout(r, 150));
+        }
 
-            // Normalize keyword for robust space-insensitive & case-insensitive matching
-            const cleanKeyword = keyword.toLowerCase().replace(/\s/g, '');
+        // Check cancel again in case it was cancelled during pause
+        if (searchingCancelledRef.current) {
+          break;
+        }
 
-            for (const page of pages) {
-              // Normalize page text to match original HTML logic
-              const cleanPageText = page.text.toLowerCase().replace(/\s/g, '');
+        const fileIdx = nextIndex++;
+        if (fileIdx >= filesToSearch.length) break;
+        const file = filesToSearch[fileIdx];
 
-              if (cleanPageText.includes(cleanKeyword)) {
-                isFound = true;
-                
-                // Find all specific lines that contain the keyword in this page
-                const lines = page.text.split(/\r?\n/);
-                let foundInLines = false;
-
-                lines.forEach((line) => {
-                   if (line.toLowerCase().replace(/\s/g, '').includes(cleanKeyword)) {
-                      foundInLines = true;
-                      fileResults.push({
-                        id: `${file.name}-${keyword}-${Date.now()}-${Math.random()}`,
-                        filename: file.name,
-                        keyword: keyword,
-                        status: 'FOUND',
-                        context: line.trim(),
-                        pageNumber: page.pageNumber,
-                      });
-                   }
-                });
-                
-                // If the keyword spans across lines, and wasn't found in a single line:
-                if (!foundInLines) {
-                  let matchedContext = '-';
-                  const origIndex = page.text.toLowerCase().indexOf(keyword.toLowerCase().split(' ')[0]);
-                  const start = Math.max(0, origIndex > -1 ? origIndex - 50 : 0);
-                  matchedContext = '...' + page.text.substring(start, start + 150) + '...';
-                  fileResults.push({
-                      id: `${file.name}-${keyword}-${Date.now()}-${Math.random()}`,
-                      filename: file.name,
-                      keyword: keyword,
-                      status: 'FOUND',
-                      context: matchedContext,
-                      pageNumber: page.pageNumber,
-                  });
-                }
-              }
+        const originalUrl = fileUrls[file.name];
+        let keywords = keywordMappings[file.name] || [];
+        if (originalUrl && keywordMappings[originalUrl]) {
+          const merged = [...keywords];
+          keywordMappings[originalUrl].forEach(kw => {
+            if (!merged.includes(kw)) {
+              merged.push(kw);
             }
+          });
+          keywords = merged;
+        }
+        const fileResults: SearchResult[] = [];
 
-            if (!isFound) {
+        // Scenario: No keywords mapped for this uploaded PDF file (Safety check, should be filtered already)
+        if (keywords.length === 0) {
+          // Skip file with no keywords mapped
+        } else {
+          // Extract text pages from PDF
+          const pages = await extractTextFromPDF(file);
+
+          // Scenario: Failed to load/parse the PDF file
+          if (pages === null) {
+            keywords.forEach((kw) => {
               fileResults.push({
-                id: `${file.name}-${keyword}-${Date.now()}-${Math.random()}`,
+                id: `${file.name}-${kw}-loaderror-${Date.now()}-${Math.random()}`,
                 filename: file.name,
-                keyword: keyword,
-                status: 'NOT FOUND',
+                keyword: kw,
+                status: 'LOAD ERROR',
                 context: '-',
               });
-            }
-          });
+            });
+          } else {
+            // Process and search mapped keywords in the pages
+            keywords.forEach((keyword) => {
+              let isFound = false;
+
+              if (isExactMatch) {
+                const lowerKeyword = keyword.toLowerCase();
+                for (const page of pages) {
+                  const lowerPageText = page.text.toLowerCase();
+                  if (lowerPageText.includes(lowerKeyword)) {
+                    isFound = true;
+                    
+                    const lines = page.text.split(/\r?\n/);
+                    let foundInLines = false;
+
+                    lines.forEach((line) => {
+                       if (line.toLowerCase().includes(lowerKeyword)) {
+                          foundInLines = true;
+                          fileResults.push({
+                            id: `${file.name}-${keyword}-${Date.now()}-${Math.random()}`,
+                            filename: file.name,
+                            keyword: keyword,
+                            status: 'FOUND',
+                            context: line.trim(),
+                            pageNumber: page.pageNumber,
+                          });
+                       }
+                    });
+                    
+                    if (!foundInLines) {
+                      const origIndex = lowerPageText.indexOf(lowerKeyword);
+                      const start = Math.max(0, origIndex > -1 ? origIndex - 50 : 0);
+                      const matchedContext = '...' + page.text.substring(start, start + 150) + '...';
+                      fileResults.push({
+                          id: `${file.name}-${keyword}-${Date.now()}-${Math.random()}`,
+                          filename: file.name,
+                          keyword: keyword,
+                          status: 'FOUND',
+                          context: matchedContext,
+                          pageNumber: page.pageNumber,
+                      });
+                    }
+                  }
+                }
+              } else {
+                // Normalize keyword for robust matching
+                const cleanKeyword = normalizeForSearch(keyword);
+
+                for (const page of pages) {
+                  // Normalize page text
+                  const cleanPageText = normalizeForSearch(page.text);
+
+                  if (cleanPageText.includes(cleanKeyword)) {
+                    isFound = true;
+                    
+                    // Find all specific lines that contain the keyword in this page
+                    const lines = page.text.split(/\r?\n/);
+                    let foundInLines = false;
+
+                    lines.forEach((line) => {
+                       if (normalizeForSearch(line).includes(cleanKeyword)) {
+                          foundInLines = true;
+                          fileResults.push({
+                            id: `${file.name}-${keyword}-${Date.now()}-${Math.random()}`,
+                            filename: file.name,
+                            keyword: keyword,
+                            status: 'FOUND',
+                            context: line.trim(),
+                            pageNumber: page.pageNumber,
+                          });
+                       }
+                    });
+                    
+                    // If the keyword spans across lines, and wasn't found in a single line:
+                    if (!foundInLines) {
+                      let matchedContext = '-';
+                      const firstPart = keyword.split(/[\s\-_/\\]/)[0] || keyword;
+                      const origIndex = page.text.toLowerCase().indexOf(firstPart.toLowerCase());
+                      const start = Math.max(0, origIndex > -1 ? origIndex - 50 : 0);
+                      matchedContext = '...' + page.text.substring(start, start + 150) + '...';
+                      fileResults.push({
+                          id: `${file.name}-${keyword}-${Date.now()}-${Math.random()}`,
+                          filename: file.name,
+                          keyword: keyword,
+                          status: 'FOUND',
+                          context: matchedContext,
+                          pageNumber: page.pageNumber,
+                      });
+                    }
+                  }
+                }
+              }
+
+              if (!isFound) {
+                fileResults.push({
+                  id: `${file.name}-${keyword}-${Date.now()}-${Math.random()}`,
+                  filename: file.name,
+                  keyword: keyword,
+                  status: 'NOT FOUND',
+                  context: '-',
+                });
+              }
+            });
+          }
         }
+
+        // Post-iteration check in case cancelled during parsing
+        if (searchingCancelledRef.current) {
+          break;
+        }
+
+        completedCount++;
+        setProgress({
+          total: totalFiles,
+          current: completedCount,
+          statusText: `Processed: ${file.name} (${completedCount}/${totalFiles})`,
+          percentage: Math.round((completedCount / totalFiles) * 100),
+        });
+
+        // Append search results incrementally to the state (will be debounced and saved in the background useEffect)
+        setSearchResults(prev => [...prev, ...fileResults]);
+
+        finalMergedResults.push(...fileResults);
+
+        // Yield to the main thread with a 0ms micro-sleep to allow responsive UI renders without throttling the search speed
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
+    };
 
-      completedCount++;
-      setProgress({
-        total: totalFiles,
-        current: completedCount,
-        statusText: `Processed: ${file.name} (${completedCount}/${totalFiles})`,
-        percentage: Math.round((completedCount / totalFiles) * 100),
-      });
-
-      return fileResults;
-    });
-
-    const flatResultsArray = await Promise.all(searchPromises);
-    const finalMergedResults = flatResultsArray.flat();
+    const searchWorkers = Array.from({ length: Math.min(CONCURRENCY_LIMIT, filesToSearch.length) }, searchWorker);
+    await Promise.all(searchWorkers);
     
-    setSearchResults(finalMergedResults);
     setIsSearching(false);
+    setIsSearchingPaused(false);
+
+    if (searchingCancelledRef.current) {
+      setProgress(prev => ({
+        ...prev,
+        statusText: 'تم إلغاء عملية تحليل المستندات (Analysis Cancelled)',
+      }));
+      return;
+    }
 
     // Automatically trigger results download when search completes
     if (finalMergedResults.length > 0) {
@@ -657,7 +1007,7 @@ export default function App() {
             <div className="absolute top-0 right-0 w-32 h-32 bg-purple-500/[0.01] rounded-full blur-3xl pointer-events-none"></div>
             <KeywordManager 
               mappings={keywordMappings}
-              onMappingsChange={setKeywordMappings}
+              onMappingsChange={handleMappingsChange}
               pdfFiles={pdfFiles}
               onIngestRemoteUrls={downloadRemotePDFs}
             />
@@ -667,7 +1017,7 @@ export default function App() {
           <RemotePDFLoader
             uploadedFiles={pdfFiles}
             keywordMappings={keywordMappings}
-            onFilesChange={setPdfFiles}
+            onFilesChange={handleFilesChange}
             isStealth={isStealth}
             activeDownloads={activeDownloads}
             isDownloading={isDownloading}
@@ -680,11 +1030,17 @@ export default function App() {
             <PDFFileUploader
               uploadedFiles={pdfFiles}
               keywordMappings={keywordMappings}
-              onFilesChange={setPdfFiles}
+              onFilesChange={handleFilesChange}
               activeDownloads={activeDownloads}
               onRemoveDownload={removeDownload}
               onRetryDownload={retryDownload}
               onRetryAllFailed={retryAllFailed}
+              onClearAllFiles={clearAllFilesAndDownloads}
+              isDownloadsPaused={isDownloadsPaused}
+              onPauseDownloads={pauseDownloads}
+              onResumeDownloads={resumeDownloads}
+              onCancelDownloads={cancelDownloads}
+              fileUrls={fileUrls}
             />
           </section>
 
@@ -704,11 +1060,21 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto justify-end">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer select-none bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 rounded-xl shadow-sm">
+                <input
+                  type="checkbox"
+                  checked={isExactMatch}
+                  onChange={(e) => setIsExactMatch(e.target.checked)}
+                  className="w-4 h-4 text-[#8b5cf6] focus:ring-[#8b5cf6] rounded border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                />
+                <span>بحث مطابق تماماً (Exact Match)</span>
+              </label>
+
               {searchResults.length > 0 && (
                 <button
                   onClick={resetSearch}
-                  className="flex-1 sm:flex-initial text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 py-3 px-5 rounded-xl font-bold text-sm transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                  className="text-slate-600 dark:text-slate-300 hover:text-slate-800 dark:hover:text-slate-100 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800 py-3 px-5 rounded-xl font-bold text-sm transition-all duration-300 flex items-center justify-center gap-2 cursor-pointer shadow-sm"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>Reset App</span>
@@ -744,50 +1110,162 @@ export default function App() {
           </div>
 
           {/* Search Progress details */}
-          {(isSearching || progress.percentage > 0) && (
-            <div className="glass-panel-deep border border-slate-200 dark:border-slate-800 p-5 rounded-2xl flex flex-col gap-3 shadow-sm">
-              <div className="flex items-center justify-between text-xs sm:text-sm">
-                <span className="text-slate-700 dark:text-slate-300 font-semibold flex items-center gap-2">
-                  {progress.percentage === 100 ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <span className="w-2 h-2 rounded-full bg-blue-500 animate-ping"></span>
-                  )}
-                  <span>{progress.statusText}</span>
-                </span>
-                <span className="font-mono text-purple-600 dark:text-purple-400 font-bold">{progress.percentage}%</span>
+          {(isSearching || progress.percentage > 0) && (() => {
+            const isProcessedText = progress.statusText.startsWith("Processed:");
+            let displayMainStatus = progress.statusText;
+            let displaySubStatus = "";
+            if (isProcessedText) {
+              displayMainStatus = "جاري تحليل ومسح المستندات... (Analyzing documents...)";
+              displaySubStatus = progress.statusText;
+            }
+
+            return (
+              <div className="glass-panel-deep border border-slate-200 dark:border-slate-800 p-5 rounded-2xl flex flex-col gap-3.5 shadow-sm">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm">
+                  <div className="text-slate-700 dark:text-slate-300 font-semibold flex items-center gap-2 flex-1 min-w-0">
+                    {progress.percentage === 100 ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                    ) : (
+                      <span className="w-2 h-2 rounded-full bg-blue-500 animate-ping flex-shrink-0"></span>
+                    )}
+                    <span className="truncate">{displayMainStatus}</span>
+                    <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400 border border-blue-100 dark:border-blue-900/30 text-[10px] font-bold rounded-md font-mono flex-shrink-0">
+                      8x Parallel
+                    </span>
+                  </div>
+                  
+                  <div className="flex flex-wrap items-center gap-2.5 self-end sm:self-auto flex-shrink-0">
+                    {searchResults.length > 0 && (
+                      <button
+                        onClick={() => downloadResultsTxt()}
+                        className="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800/40 rounded-xl text-xs font-bold transition-all hover:bg-blue-100 dark:hover:bg-blue-950/50 flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                        title="تحميل نتائج التحليل المستخرجة حتى الآن"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>تحميل النتائج الحالية (Download Current)</span>
+                      </button>
+                    )}
+                    {isSearching && (
+                      <>
+                        {isSearchingPaused ? (
+                          <button
+                            onClick={resumeSearch}
+                            className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/40 rounded-xl text-xs font-bold transition-all hover:bg-emerald-100 dark:hover:bg-emerald-950/50 flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-emerald-700/10" />
+                            <span>استئناف (Resume)</span>
+                          </button>
+                        ) : (
+                          <button
+                            onClick={pauseSearch}
+                            className="px-3 py-1.5 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800/40 rounded-xl text-xs font-bold transition-all hover:bg-amber-100 dark:hover:bg-amber-950/50 flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                          >
+                            <Pause className="w-3.5 h-3.5" />
+                            <span>إيقاف مؤقت (Pause)</span>
+                          </button>
+                        )}
+                        
+                        <button
+                          onClick={cancelSearch}
+                          className="px-3 py-1.5 bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/40 rounded-xl text-xs font-bold transition-all hover:bg-rose-100 dark:hover:bg-rose-950/50 flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>إلغاء التحليل (Cancel)</span>
+                        </button>
+                      </>
+                    )}
+                    <span className="font-mono text-purple-600 dark:text-purple-400 font-bold bg-purple-50 dark:bg-purple-950/40 px-2.5 py-1 rounded-lg border border-purple-100 dark:border-purple-900/30 shadow-sm flex-shrink-0">{progress.percentage}%</span>
+                  </div>
+                </div>
+
+                {displaySubStatus && (
+                  <div className="text-xs text-slate-500 dark:text-slate-400 font-mono border-t border-slate-100 dark:border-slate-800/40 pt-2 mt-1 truncate block w-full text-left" title={displaySubStatus}>
+                    {displaySubStatus}
+                  </div>
+                )}
+
+                <div className="w-full bg-slate-100 dark:bg-slate-900 rounded-full h-2.5 overflow-hidden border border-slate-200 dark:border-slate-800">
+                  <div
+                    className="bg-gradient-to-r from-blue-500 to-purple-600 h-2.5 rounded-full transition-all duration-300"
+                    style={{ width: `${progress.percentage}%` }}
+                  ></div>
+                </div>
               </div>
-              <div className="w-full bg-slate-100 dark:bg-slate-900 rounded-full h-2.5 overflow-hidden border border-slate-200 dark:border-slate-800">
-                <div
-                  className="bg-gradient-to-r from-blue-500 to-purple-600 h-2.5 rounded-full transition-all duration-300"
-                  style={{ width: `${progress.percentage}%` }}
-                ></div>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Step 3: Search Results Visualizer */}
           {searchResults.length > 0 && (
             <section className="glass-panel rounded-3xl p-6 shadow-sm">
-              <div className="flex items-center gap-2.5 mb-5 border-b border-slate-200 dark:border-slate-800 pb-4">
-                <div className="p-2 bg-purple-50 dark:bg-purple-950/20 rounded-xl text-[#7c3aed] border border-purple-100 dark:border-purple-900/40">
-                  <Sparkles className="w-5 h-5" />
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5 border-b border-slate-200 dark:border-slate-800 pb-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-purple-50 dark:bg-purple-950/20 rounded-xl text-[#7c3aed] border border-purple-100 dark:border-purple-900/40">
+                    <Sparkles className="w-5 h-5" />
+                  </div>
+                  <div className="text-left">
+                    <h2 className="text-lg font-bold font-display text-slate-800 dark:text-slate-200">
+                      3. Keyword Search Results
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-semibold">
+                      Find and filter search matches and download analytical reports.
+                    </p>
+                  </div>
                 </div>
-                <div className="text-left">
-                  <h2 className="text-lg font-bold font-display text-slate-800 dark:text-slate-200">
-                    3. Keyword Search Results
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-semibold">
-                    Find and filter search matches and download analytical reports.
-                  </p>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {/* Show/Hide Toggle Button */}
+                  <button
+                    onClick={() => setShowResultsTable(!showResultsTable)}
+                    className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                    title={showResultsTable ? "إخفاء جدول النتائج لتقليل الضغط وتسريع المعالجة" : "إظهار جدول النتائج المعروضة"}
+                  >
+                    {showResultsTable ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5 text-amber-500" />
+                        <span>إخفاء النتائج لتسريع التحليل (Hide Results to Speed Up)</span>
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="w-3.5 h-3.5 text-[#7c3aed]" />
+                        <span>إظهار جدول النتائج (Show Results Table)</span>
+                      </>
+                    )}
+                  </button>
+
+                  {/* Direct download at any time */}
+                  <button
+                    onClick={() => downloadResultsTxt()}
+                    className="px-3.5 py-2 bg-[#7c3aed] hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                    title="تحميل نتائج التحليل في ملف نصي"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>تحميل التقرير الكامل (Download Report)</span>
+                  </button>
                 </div>
               </div>
               
-              <SearchResultsTable
-                results={searchResults}
-                onDownload={downloadResultsTxt}
-                fileUrls={fileUrls}
-              />
+              {showResultsTable ? (
+                <SearchResultsTable
+                  results={searchResults}
+                  onDownload={downloadResultsTxt}
+                  fileUrls={fileUrls}
+                />
+              ) : (
+                <div className="bg-slate-50 dark:bg-slate-900/40 border border-dashed border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center">
+                  <EyeOff className="w-8 h-8 mx-auto text-slate-400 dark:text-slate-600 mb-3" />
+                  <p className="text-sm font-bold text-slate-700 dark:text-slate-300">تم إخفاء جدول النتائج مؤقتاً لتسريع العملية</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
+                    الجدول مخفي الآن لتقليل استهلاك موارد المعالج والذاكرة بالمتصفح، مما يعزز سرعة تحليل الملفات إلى أقصى حد ممكن دون أي تجمد. يمكنك إعادة إظهار الجدول أو تحميل التقرير الكامل في أي وقت.
+                  </p>
+                  <button
+                    onClick={() => setShowResultsTable(true)}
+                    className="mt-4 px-4 py-2 bg-purple-50 dark:bg-purple-950/20 text-[#7c3aed] dark:text-purple-400 border border-purple-100 dark:border-purple-900/40 rounded-xl text-xs font-bold transition-all hover:bg-purple-100 dark:hover:bg-purple-950/40 inline-flex items-center gap-1.5 cursor-pointer hover:scale-102"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>إظهار جدول النتائج الآن</span>
+                  </button>
+                </div>
+              )}
             </section>
           )}
 

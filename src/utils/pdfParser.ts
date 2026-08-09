@@ -20,37 +20,38 @@ export async function extractTextFromPDF(file: File): Promise<PDFPageData[] | nu
     const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
     const pdfDoc = await loadingTask.promise;
     
-    const pageNumbers = Array.from({ length: pdfDoc.numPages }, (_, i) => i + 1);
+    const pagesData: PDFPageData[] = [];
     
-    const pagesData = await Promise.all(
-      pageNumbers.map(async (i) => {
-        const page = await pdfDoc.getPage(i);
-        const textContent = await page.getTextContent();
-        
-        // Map and join strings from text items, attempting to preserve lines
-        let pageText = '';
-        let lastY = -1;
-        
-        for (const itemObj of textContent.items) {
-          const item = itemObj as any;
-          if (item.transform) {
-            const currentY = item.transform[5];
-            if (lastY !== -1 && Math.abs(currentY - lastY) > 5) {
-              pageText += '\n';
-            }
-            lastY = currentY;
+    for (let i = 1; i <= pdfDoc.numPages; i++) {
+      const page = await pdfDoc.getPage(i);
+      const textContent = await page.getTextContent();
+      
+      // Map and join strings from text items, attempting to preserve lines
+      let pageText = '';
+      let lastY = -1;
+      
+      for (const itemObj of textContent.items) {
+        const item = itemObj as any;
+        if (item.transform) {
+          const currentY = item.transform[5];
+          if (lastY !== -1 && Math.abs(currentY - lastY) > 5) {
+            pageText += '\n';
           }
-          if (item.str) {
-            pageText += item.str + ' ';
-          }
+          lastY = currentY;
         }
-          
-        return {
-          pageNumber: i,
-          text: pageText,
-        };
-      })
-    );
+        if (item.str) {
+          pageText += item.str + ' ';
+        }
+      }
+      
+      pagesData.push({
+        pageNumber: i,
+        text: pageText,
+      });
+
+      // Yield control to the main thread after every page to prevent UI freezing and allow pause/cancel events to register instantly
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
     
     return pagesData;
   } catch (error) {

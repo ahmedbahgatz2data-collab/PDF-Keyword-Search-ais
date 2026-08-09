@@ -25,6 +25,9 @@ export default function KeywordManager({
   const [manualFile, setManualFile] = useState('');
   const [manualKeyword, setManualKeyword] = useState('');
   
+  // Duplicate mapping handling option: merge vs reset
+  const [dupHandlingMode, setDupHandlingMode] = useState<'merge' | 'reset'>('merge');
+  
   // Bulk mapping state
   const [bulkKeywordsText, setBulkKeywordsText] = useState('');
   const [bulkSelectedFiles, setBulkSelectedFiles] = useState<string[]>([]);
@@ -49,6 +52,9 @@ export default function KeywordManager({
       let addedCount = 0;
       const detectedUrls: string[] = [];
       
+      // Track which files/URLs we have already cleared in this file import session
+      const clearedInSession = new Set<string>();
+      
       lines.forEach((line) => {
         const parts = line.split('\t');
         if (parts.length >= 2) {
@@ -59,6 +65,12 @@ export default function KeywordManager({
             // Normalize www. to https://www. for proper URL handling
             if (/^www\./i.test(fileName)) {
               fileName = `https://${fileName}`;
+            }
+
+            // If we are resetting, clear old mappings on first encounter within this session
+            if (dupHandlingMode === 'reset' && !clearedInSession.has(fileName)) {
+              newMappings[fileName] = [];
+              clearedInSession.add(fileName);
             }
 
             if (!newMappings[fileName]) {
@@ -417,14 +429,46 @@ export default function KeywordManager({
           )}
 
           {activeTab === 'file' && (
-            <div className="flex flex-col gap-4 flex-1 justify-center">
+            <div className="flex flex-col gap-3.5 flex-1 justify-center">
+              {/* Duplicate mapping mode option */}
+              <div className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 flex flex-col gap-2 text-left">
+                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-purple-500"></span>
+                  <span>معالجة تكرار الكلمات الدلالية (Duplicate Keyword Handling)</span>
+                </span>
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="dupMode"
+                      value="merge"
+                      checked={dupHandlingMode === 'merge'}
+                      onChange={() => setDupHandlingMode('merge')}
+                      className="w-3.5 h-3.5 text-[#8b5cf6] focus:ring-[#8b5cf6] border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    />
+                    <span>دمج مع الكلمات السابقة (Merge)</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="dupMode"
+                      value="reset"
+                      checked={dupHandlingMode === 'reset'}
+                      onChange={() => setDupHandlingMode('reset')}
+                      className="w-3.5 h-3.5 text-[#8b5cf6] focus:ring-[#8b5cf6] border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    />
+                    <span>استبدال الكلمات السابقة (Overwrite)</span>
+                  </label>
+                </div>
+              </div>
+
               <div
                 onDragEnter={handleDrag}
                 onDragOver={handleDrag}
                 onDragLeave={handleDrag}
                 onDrop={handleDrop}
                 onClick={() => fileInputRef.current?.click()}
-                className={`relative border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all duration-300 flex flex-col items-center justify-center min-h-[180px] ${
+                className={`relative border-2 border-dashed rounded-2xl p-6 text-center cursor-pointer transition-all duration-300 flex flex-col items-center justify-center min-h-[150px] ${
                   dragActive
                     ? 'border-[#8b5cf6] bg-purple-50 dark:bg-purple-900/20 shadow-sm'
                     : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-slate-50 dark:bg-slate-900/40'
