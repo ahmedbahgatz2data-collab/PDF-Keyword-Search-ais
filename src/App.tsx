@@ -1009,6 +1009,7 @@ export default function App() {
               mappings={keywordMappings}
               onMappingsChange={handleMappingsChange}
               pdfFiles={pdfFiles}
+              fileUrls={fileUrls}
               onIngestRemoteUrls={downloadRemotePDFs}
             />
           </section>

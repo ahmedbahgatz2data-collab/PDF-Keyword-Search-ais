@@ -6,6 +6,7 @@ interface KeywordManagerProps {
   mappings: KeywordMapping;
   onMappingsChange: (newMappings: KeywordMapping) => void;
   pdfFiles?: File[];
+  fileUrls?: Record<string, string>;
   className?: string;
   onIngestRemoteUrls?: (urls: string[]) => void;
 }
@@ -14,19 +15,21 @@ export default function KeywordManager({
   mappings, 
   onMappingsChange, 
   pdfFiles = [], 
+  fileUrls = {},
   className = '',
   onIngestRemoteUrls
 }: KeywordManagerProps) {
-  const [activeTab, setActiveTab] = useState<'bulk' | 'file' | 'single'>('bulk');
+  const [activeTab, setActiveTab] = useState<'bulk' | 'file' | 'paste' | 'single'>('bulk');
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState<string | null>(null);
   
   // Manual adding state
   const [manualFile, setManualFile] = useState('');
   const [manualKeyword, setManualKeyword] = useState('');
+  const [pasteText, setPasteText] = useState('');
   
-  // Duplicate mapping handling option: merge vs reset
-  const [dupHandlingMode, setDupHandlingMode] = useState<'merge' | 'reset'>('merge');
+  // Duplicate mapping handling option: merge vs reset (all) vs reset_matched
+  const [dupHandlingMode, setDupHandlingMode] = useState<'merge' | 'reset' | 'reset_matched'>('reset');
   
   // Bulk mapping state
   const [bulkKeywordsText, setBulkKeywordsText] = useState('');
@@ -48,39 +51,68 @@ export default function KeywordManager({
   const processText = (text: string) => {
     try {
       const lines = text.split(/\r?\n/);
-      const newMappings: KeywordMapping = { ...mappings };
+      // When dupHandlingMode is 'reset' (Overwrite All), start with empty object to wipe out all previous mappings
+      const newMappings: KeywordMapping = dupHandlingMode === 'reset' ? {} : { ...mappings };
       let addedCount = 0;
       const detectedUrls: string[] = [];
       
       // Track which files/URLs we have already cleared in this file import session
       const clearedInSession = new Set<string>();
       
-      lines.forEach((line) => {
-        const parts = line.split('\t');
+      lines.forEach((rawLine) => {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) return;
+
+        let separator = '\t';
+        if (line.includes('|') && !line.includes('\t')) {
+          separator = '|';
+        } else if (line.includes('\t') && line.includes('|')) {
+          const tabIdx = line.indexOf('\t');
+          const pipeIdx = line.indexOf('|');
+          separator = tabIdx < pipeIdx ? '\t' : '|';
+        } else if (!line.includes('\t') && !line.includes('|')) {
+          return;
+        }
+
+        const parts = line.split(separator);
         if (parts.length >= 2) {
           let fileName = parts[0].trim();
-          const keyword = parts[1].trim();
+          const keywordsPart = parts.slice(1).join(separator).trim();
           
-          if (fileName && keyword) {
+          if (fileName && keywordsPart) {
             // Normalize www. to https://www. for proper URL handling
             if (/^www\./i.test(fileName)) {
               fileName = `https://${fileName}`;
             }
 
-            // If we are resetting, clear old mappings on first encounter within this session
-            if (dupHandlingMode === 'reset' && !clearedInSession.has(fileName)) {
+            // If we are in 'reset_matched' mode, clear old mappings on first encounter within this session
+            if (dupHandlingMode === 'reset_matched' && !clearedInSession.has(fileName)) {
               newMappings[fileName] = [];
               clearedInSession.add(fileName);
+              // Also clear any already-downloaded local resolved filename linked to this URL
+              if (fileUrls) {
+                Object.entries(fileUrls).forEach(([resolvedName, originalUrl]) => {
+                  if (originalUrl === fileName) {
+                    newMappings[resolvedName] = [];
+                    clearedInSession.add(resolvedName);
+                  }
+                });
+              }
             }
 
             if (!newMappings[fileName]) {
               newMappings[fileName] = [];
             }
-            // Prevent exact duplicates
-            if (!newMappings[fileName].includes(keyword)) {
-              newMappings[fileName].push(keyword);
-              addedCount++;
-            }
+
+            const keywords = keywordsPart.split(/[,;]+/).map(k => k.trim()).filter(Boolean);
+
+            keywords.forEach((keyword) => {
+              // Prevent exact duplicates
+              if (!newMappings[fileName].includes(keyword)) {
+                newMappings[fileName].push(keyword);
+                addedCount++;
+              }
+            });
 
             // Detect URL
             if (/^https?:\/\//i.test(fileName)) {
@@ -93,7 +125,7 @@ export default function KeywordManager({
       });
       
       if (addedCount === 0) {
-        setError("No valid filename-keyword tab-separated pairs found. Format: 'filename.pdf <TAB> keyword'");
+        setError("No valid mappings found. Format: 'URL | keyword1, keyword2' or 'URL [TAB] keyword1, keyword2'");
       } else {
         onMappingsChange(newMappings);
         setError(null);
@@ -104,8 +136,18 @@ export default function KeywordManager({
         }
       }
     } catch (err) {
-      setError("Failed to parse keyword file. Make sure it is plain text.");
+      setError("Failed to parse keyword input.");
     }
+  };
+
+  const handleApplyPasteText = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pasteText.trim()) {
+      setError("Please paste your URLs and keywords.");
+      return;
+    }
+    processText(pasteText);
+    setPasteText('');
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -310,6 +352,18 @@ export default function KeywordManager({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('paste')}
+            className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold font-display transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'paste'
+                ? 'bg-[#8b5cf6] text-white shadow-md shadow-purple-500/10'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Paste Text</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('single')}
             className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold font-display transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'single'
@@ -432,23 +486,21 @@ export default function KeywordManager({
             <div className="flex flex-col gap-3.5 flex-1 justify-center">
               {/* Duplicate mapping mode option */}
               <div className="bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl border border-slate-200/60 dark:border-slate-800 flex flex-col gap-2 text-left">
-                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-purple-500"></span>
-                  <span>معالجة تكرار الكلمات الدلالية (Duplicate Keyword Handling)</span>
-                </span>
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none">
-                    <input
-                      type="radio"
-                      name="dupMode"
-                      value="merge"
-                      checked={dupHandlingMode === 'merge'}
-                      onChange={() => setDupHandlingMode('merge')}
-                      className="w-3.5 h-3.5 text-[#8b5cf6] focus:ring-[#8b5cf6] border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
-                    />
-                    <span>دمج مع الكلمات السابقة (Merge)</span>
-                  </label>
-                  <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-purple-500"></span>
+                    <span>طريقة الحفظ (Handling Mode)</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    {dupHandlingMode === 'reset' 
+                      ? 'سيتم مسح الكلمات السابقة تماماً واعتماد الملف الجديد' 
+                      : dupHandlingMode === 'reset_matched'
+                      ? 'سيتم استبدال كلمات الملفات المذكورة فقط'
+                      : 'سيتم دمج الكلمات مع الكلمات السابقة'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-3">
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none">
                     <input
                       type="radio"
                       name="dupMode"
@@ -457,7 +509,29 @@ export default function KeywordManager({
                       onChange={() => setDupHandlingMode('reset')}
                       className="w-3.5 h-3.5 text-[#8b5cf6] focus:ring-[#8b5cf6] border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
                     />
-                    <span>استبدال الكلمات السابقة (Overwrite)</span>
+                    <span className="font-semibold text-purple-600 dark:text-purple-400">استبدال الكل (Overwrite All)</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="dupMode"
+                      value="reset_matched"
+                      checked={dupHandlingMode === 'reset_matched'}
+                      onChange={() => setDupHandlingMode('reset_matched')}
+                      className="w-3.5 h-3.5 text-[#8b5cf6] focus:ring-[#8b5cf6] border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    />
+                    <span>المطابق فقط (Overwrite Matched)</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                    <input
+                      type="radio"
+                      name="dupMode"
+                      value="merge"
+                      checked={dupHandlingMode === 'merge'}
+                      onChange={() => setDupHandlingMode('merge')}
+                      className="w-3.5 h-3.5 text-[#8b5cf6] focus:ring-[#8b5cf6] border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    />
+                    <span>دمج (Merge)</span>
                   </label>
                 </div>
               </div>
@@ -492,6 +566,89 @@ export default function KeywordManager({
                 </p>
               </div>
             </div>
+          )}
+
+          {activeTab === 'paste' && (
+            <form onSubmit={handleApplyPasteText} className="flex flex-col gap-3 h-full justify-between flex-1">
+              <div className="flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Paste URLs & Mapped Keywords (لصق الروابط والكلمات)
+                  </label>
+                  <span className="text-[10px] text-slate-400">Line-by-line</span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Format: <code className="text-[#8b5cf6] dark:text-[#a78bfa] bg-purple-50 dark:bg-purple-900/30 px-1 py-0.5 rounded font-mono">URL | keyword1, keyword2</code> or <code className="text-[#8b5cf6] dark:text-[#a78bfa] bg-purple-50 dark:bg-purple-900/30 px-1 py-0.5 rounded font-mono">URL [TAB] keyword1, keyword2</code>
+                </p>
+                <textarea
+                  placeholder="https://example.com/doc1.pdf | keyword1, keyword2&#10;https://example.com/doc2.pdf	keyword3, keyword4"
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  rows={5}
+                  className="w-full bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 text-xs py-2.5 px-3.5 rounded-xl focus:outline-none focus:ring-1 focus:ring-[#8b5cf6] focus:border-[#8b5cf6] focus:bg-white dark:focus:bg-slate-900 transition-all font-mono placeholder:text-slate-400 dark:placeholder:text-slate-500 resize-none"
+                />
+              </div>
+
+              <div className="flex flex-col gap-2">
+                {/* Duplicate handling mode selector */}
+                <div className="bg-slate-50 dark:bg-slate-900/50 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-800 flex flex-col gap-2 text-left">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">طريقة الحفظ (Handling Mode):</span>
+                    <span className="text-[10px] text-slate-400">
+                      {dupHandlingMode === 'reset' 
+                        ? 'سيتم مسح جميع الكلمات القديمة واعتماد الجديدة فقط' 
+                        : dupHandlingMode === 'reset_matched'
+                        ? 'سيتم استبدال كلمات الملفات المذكورة فقط'
+                        : 'سيتم دمج الكلمات الجديدة مع القديمة'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="dupModePaste"
+                        value="reset"
+                        checked={dupHandlingMode === 'reset'}
+                        onChange={() => setDupHandlingMode('reset')}
+                        className="w-3.5 h-3.5 text-[#8b5cf6]"
+                      />
+                      <span className="font-semibold text-purple-600 dark:text-purple-400">Overwrite All (استبدال الكل)</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="dupModePaste"
+                        value="reset_matched"
+                        checked={dupHandlingMode === 'reset_matched'}
+                        onChange={() => setDupHandlingMode('reset_matched')}
+                        className="w-3.5 h-3.5 text-[#8b5cf6]"
+                      />
+                      <span>Overwrite Matched (المطابق فقط)</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="dupModePaste"
+                        value="merge"
+                        checked={dupHandlingMode === 'merge'}
+                        onChange={() => setDupHandlingMode('merge')}
+                        className="w-3.5 h-3.5 text-[#8b5cf6]"
+                      />
+                      <span>Merge (دمج)</span>
+                    </label>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={!pasteText.trim()}
+                  className="w-full bg-[#8b5cf6] hover:bg-[#7c3aed] disabled:opacity-40 text-white text-xs font-semibold py-2.5 px-4 rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Process & Map URLs / Keywords</span>
+                </button>
+              </div>
+            </form>
           )}
 
           {activeTab === 'single' && (
