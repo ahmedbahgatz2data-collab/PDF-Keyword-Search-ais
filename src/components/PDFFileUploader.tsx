@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Upload, File, Trash2, AlertTriangle, CheckCircle, FileUp, Loader2, RotateCcw, Pause, XCircle, Play } from 'lucide-react';
+import { Upload, File, Trash2, AlertTriangle, CheckCircle, FileUp, Loader2, RotateCcw, Pause, XCircle, Play, ShieldCheck } from 'lucide-react';
 import { KeywordMapping, ActiveDownload } from '../types';
 
 interface PDFFileUploaderProps {
@@ -37,6 +37,7 @@ export default function PDFFileUploader({
 }: PDFFileUploaderProps) {
   const [dragActive, setDragActive] = useState(false);
   const [fileFilter, setFileFilter] = useState<'all' | 'succeeded' | 'failed'>('all');
+  const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const totalDownloads = activeDownloads.length;
@@ -46,16 +47,31 @@ export default function PDFFileUploader({
 
   const processFiles = (files: FileList) => {
     const validFiles: File[] = [];
+    const seenNamesInBatch = new Set<string>();
+    let duplicateCount = 0;
+
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-        // Prevent duplicate file uploads in list
-        if (!uploadedFiles.some(f => f.name === file.name)) {
-          validFiles.push(file);
+        const lowerName = file.name.toLowerCase().trim();
+
+        // Check if duplicate within current batch or already uploaded
+        if (seenNamesInBatch.has(lowerName) || uploadedFiles.some(f => f.name.toLowerCase().trim() === lowerName)) {
+          duplicateCount++;
+          continue;
         }
+
+        seenNamesInBatch.add(lowerName);
+        validFiles.push(file);
       }
     }
     
+    if (duplicateCount > 0) {
+      setDuplicateNotice(`تم تخطي وتجاهل (${duplicateCount}) ملف مكرر موجود مسبقاً لتوفير موارد الذاكرة وتفادي تكرار البيانات.`);
+    } else {
+      setDuplicateNotice(null);
+    }
+
     if (validFiles.length > 0) {
       onFilesChange([...uploadedFiles, ...validFiles]);
     }
@@ -140,6 +156,23 @@ export default function PDFFileUploader({
             You can select and process multiple PDF files simultaneously.
           </p>
         </div>
+
+        {/* Duplicate files alert notice */}
+        {duplicateNotice && (
+          <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 text-amber-800 dark:text-amber-300 text-xs p-3 rounded-xl flex items-center justify-between gap-2 shadow-sm">
+            <div className="flex items-center gap-2 text-right">
+              <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 flex-shrink-0" />
+              <span>{duplicateNotice}</span>
+            </div>
+            <button
+              onClick={() => setDuplicateNotice(null)}
+              className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-all text-amber-700 dark:text-amber-400 cursor-pointer"
+              title="إغلاق التنبيه"
+            >
+              <XCircle className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Uploaded Files Manager */}
@@ -226,10 +259,15 @@ export default function PDFFileUploader({
         {/* Download Queue Progress Panel */}
         {totalDownloads > 0 && (
           <div className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 p-4 rounded-2xl flex flex-col gap-3 shadow-sm transition-all duration-300">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 font-display">
-                حالة تحميل الروابط (Remote Download Status)
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 font-display">
+                  حالة تحميل الروابط (Remote Download Status)
+                </span>
+                <span className="text-[10px] font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800/40">
+                  ⚡ طابور ذكي: 200 بالتوازي
+                </span>
+              </div>
               <span className="text-xs font-mono font-bold text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40 px-2 py-0.5 rounded-lg border border-sky-100 dark:border-sky-900/30">
                 {completedDownloads} / {totalDownloads} مكتمل (Completed)
               </span>
@@ -317,150 +355,190 @@ export default function PDFFileUploader({
             </div>
           ) : (
             <>
-              {/* Active, Pending and Failed Remote Downloads */}
-              {activeDownloads
-                .filter((dl) => {
-                  if (fileFilter === 'all') return dl.status !== 'completed';
-                  if (fileFilter === 'failed') return dl.status === 'failed';
-                  return false; // succeeded downloads are already in uploadedFiles list
-                })
-                .map((dl) => (
-                  <div
-                    key={dl.id}
-                    className="bg-sky-50/40 dark:bg-sky-900/20 border border-sky-100 dark:border-sky-800/40 hover:border-sky-200 dark:hover:border-sky-700/60 transition-all rounded-xl p-3 flex flex-col gap-2"
-                  >
-                    <div className="flex items-center justify-between gap-3 min-w-0">
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <div className="p-2 bg-sky-50 dark:bg-sky-900/40 rounded-lg text-sky-600 dark:text-sky-400 flex-shrink-0 border border-sky-100/50 dark:border-sky-800/50">
-                          {dl.status === 'failed' ? (
-                            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                          ) : (
-                            <Loader2 className="w-4 h-4 animate-spin text-sky-600 dark:text-sky-400" />
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate font-mono text-left">
-                            {dl.name}
-                          </p>
-                          <div className="flex items-center gap-2 mt-0.5">
-                            {dl.status === 'downloading' && (
-                              <span className="text-xs text-sky-600 dark:text-sky-400 font-mono animate-pulse font-semibold">
-                                جاري التحميل... {dl.progress}%
-                              </span>
+              {/* Active, Pending and Failed Remote Downloads with smart prioritization & slicing */}
+              {(() => {
+                const filtered = activeDownloads
+                  .filter((dl) => {
+                    if (fileFilter === 'all') return dl.status !== 'completed';
+                    if (fileFilter === 'failed') return dl.status === 'failed';
+                    return false;
+                  })
+                  .sort((a, b) => {
+                    // Prioritize downloading first, then failed, then pending
+                    const rank = (status: string) => {
+                      if (status === 'downloading') return 0;
+                      if (status === 'failed') return 1;
+                      return 2;
+                    };
+                    return rank(a.status) - rank(b.status);
+                  });
+
+                const displayed = filtered.slice(0, 60);
+                const hiddenCount = filtered.length - displayed.length;
+
+                return (
+                  <>
+                    {displayed.map((dl) => (
+                      <div
+                        key={dl.id}
+                        className="bg-sky-50/40 dark:bg-sky-900/20 border border-sky-100 dark:border-sky-800/40 hover:border-sky-200 dark:hover:border-sky-700/60 transition-all rounded-xl p-3 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-3 min-w-0">
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="p-2 bg-sky-50 dark:bg-sky-900/40 rounded-lg text-sky-600 dark:text-sky-400 flex-shrink-0 border border-sky-100/50 dark:border-sky-800/50">
+                              {dl.status === 'failed' ? (
+                                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                              ) : (
+                                <Loader2 className="w-4 h-4 animate-spin text-sky-600 dark:text-sky-400" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate font-mono text-left">
+                                {dl.name}
+                              </p>
+                              <div className="flex items-center gap-2 mt-0.5">
+                                {dl.status === 'downloading' && (
+                                  <span className="text-xs text-sky-600 dark:text-sky-400 font-mono animate-pulse font-semibold">
+                                    جاري التحميل...
+                                  </span>
+                                )}
+                                {dl.status === 'pending' && (
+                                  <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                                    في قائمة الانتظار (Queue)
+                                  </span>
+                                )}
+                                {dl.status === 'completed' && (
+                                  <span className="text-xs text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-1 font-semibold">
+                                    <CheckCircle className="w-3 h-3" />
+                                    <span>اكتمل التحميل!</span>
+                                  </span>
+                                )}
+                                {dl.status === 'failed' && (
+                                  <span className="text-xs text-rose-600 dark:text-rose-400 font-mono max-w-xs truncate text-left" title={dl.error}>
+                                    فشل: {dl.error}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            {dl.status === 'failed' && onRetryDownload && (
+                              <button
+                                onClick={() => onRetryDownload(dl.id)}
+                                className="text-sky-500 hover:text-sky-600 dark:text-sky-400 dark:hover:text-sky-300 transition-colors p-2 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-900/30 cursor-pointer"
+                                title="إعادة محاولة التحميل (Retry)"
+                              >
+                                <RotateCcw className="w-4 h-4" />
+                              </button>
                             )}
-                            {dl.status === 'pending' && (
-                              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                                في الانتظار...
-                              </span>
-                            )}
-                            {dl.status === 'completed' && (
-                              <span className="text-xs text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-1 font-semibold">
-                                <CheckCircle className="w-3 h-3" />
-                                <span>اكتمل التحميل!</span>
-                              </span>
-                            )}
-                            {dl.status === 'failed' && (
-                              <span className="text-xs text-rose-600 dark:text-rose-400 font-mono max-w-xs truncate text-left" title={dl.error}>
-                                فشل: {dl.error}
-                              </span>
+                            {(dl.status === 'failed' || dl.status === 'completed') && onRemoveDownload && (
+                              <button
+                                onClick={() => onRemoveDownload(dl.id)}
+                                className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors p-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-900/30 cursor-pointer"
+                                title="إزالة من القائمة (Dismiss)"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
                             )}
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-1.5 flex-shrink-0">
-                        {dl.status === 'failed' && onRetryDownload && (
-                          <button
-                            onClick={() => onRetryDownload(dl.id)}
-                            className="text-sky-500 hover:text-sky-600 dark:text-sky-400 dark:hover:text-sky-300 transition-colors p-2 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-900/30 cursor-pointer"
-                            title="إعادة محاولة التحميل (Retry)"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                          </button>
+                        {/* Progressive progress bar */}
+                        {(dl.status === 'downloading' || dl.status === 'completed') && (
+                          <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                            <div
+                              className={`h-1.5 rounded-full transition-all duration-300 ${
+                                dl.status === 'completed' ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-sky-500 dark:bg-sky-400'
+                              }`}
+                              style={{ width: `${dl.progress}%` }}
+                            ></div>
+                          </div>
                         )}
-                        {(dl.status === 'failed' || dl.status === 'completed') && onRemoveDownload && (
+                      </div>
+                    ))}
+
+                    {hiddenCount > 0 && (
+                      <div className="p-2.5 text-center text-xs font-semibold text-slate-500 dark:text-slate-400 bg-slate-100/60 dark:bg-slate-800/60 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
+                        ... بالإضافة إلى {hiddenCount.toLocaleString()} رابط آخر في طابور المعالجة الذكي (200 بالتوازي)
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+
+              {/* Uploaded Local Files */}
+              {fileFilter !== 'failed' && (() => {
+                const displayedFiles = uploadedFiles.slice(0, 50);
+                const hiddenFilesCount = uploadedFiles.length - displayedFiles.length;
+
+                return (
+                  <>
+                    {displayedFiles.map((file) => {
+                      const originalUrl = fileUrls[file.name];
+                      let mappedKw = keywordMappings[file.name] || [];
+                      if (originalUrl && keywordMappings[originalUrl]) {
+                        const merged = [...mappedKw];
+                        keywordMappings[originalUrl].forEach(kw => {
+                          if (!merged.includes(kw)) {
+                            merged.push(kw);
+                          }
+                        });
+                        mappedKw = merged;
+                      }
+                      const isAligned = mappedKw.length > 0;
+                      
+                      return (
+                        <div
+                          key={file.name}
+                          className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200/65 dark:border-slate-800/80 hover:border-slate-300 dark:hover:border-slate-700 transition-all rounded-xl p-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="p-2 bg-[#10b981]/10 rounded-lg text-[#10b981] flex-shrink-0">
+                              <File className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate font-mono text-left">
+                                {file.name}
+                              </p>
+                              <div className="flex items-center gap-2 mt-0.5">
+                                <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                                  {file.size > 0 ? formatFileSize(file.size) : 'جاهز في IndexedDB'}
+                                </span>
+                                <span className="text-slate-300 dark:text-slate-600">•</span>
+                                {isAligned ? (
+                                  <span className="flex items-center gap-1 text-[11px] text-[#10b981] font-semibold">
+                                    <CheckCircle className="w-3.5 h-3.5" />
+                                    <span className="font-mono">{mappedKw.length} Keyword{mappedKw.length > 1 ? 's' : ''} mapped</span>
+                                  </span>
+                                ) : (
+                                  <span className="flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-500 font-semibold">
+                                    <AlertTriangle className="w-3.5 h-3.5" />
+                                    <span>No keyword mapped</span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          
                           <button
-                            onClick={() => onRemoveDownload(dl.id)}
-                            className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors p-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-900/30 cursor-pointer"
-                            title="إزالة من القائمة (Dismiss)"
+                            onClick={() => handleRemoveFile(file.name)}
+                            className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors p-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-900/30 cursor-pointer flex-shrink-0"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
-                        )}
-                      </div>
-                    </div>
+                        </div>
+                      );
+                    })}
 
-                    {/* Progressive progress bar */}
-                    {(dl.status === 'downloading' || dl.status === 'completed') && (
-                      <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
-                        <div
-                          className={`h-1.5 rounded-full transition-all duration-300 ${
-                            dl.status === 'completed' ? 'bg-emerald-500 dark:bg-emerald-400' : 'bg-sky-500 dark:bg-sky-400'
-                          }`}
-                          style={{ width: `${dl.progress}%` }}
-                        ></div>
+                    {hiddenFilesCount > 0 && (
+                      <div className="p-2.5 text-center text-xs font-semibold text-slate-500 dark:text-slate-400 bg-slate-100/60 dark:bg-slate-800/60 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
+                        ... بالإضافة إلى {hiddenFilesCount.toLocaleString()} ملف آخر محفوظ وجاهز للتحليل
                       </div>
                     )}
-                  </div>
-                ))}
-
-              {/* Uploaded Local Files */}
-              {fileFilter !== 'failed' && uploadedFiles.map((file) => {
-                const originalUrl = fileUrls[file.name];
-                let mappedKw = keywordMappings[file.name] || [];
-                if (originalUrl && keywordMappings[originalUrl]) {
-                  const merged = [...mappedKw];
-                  keywordMappings[originalUrl].forEach(kw => {
-                    if (!merged.includes(kw)) {
-                      merged.push(kw);
-                    }
-                  });
-                  mappedKw = merged;
-                }
-                const isAligned = mappedKw.length > 0;
-                
-                return (
-                  <div
-                    key={file.name}
-                    className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200/65 dark:border-slate-800/80 hover:border-slate-300 dark:hover:border-slate-700 transition-all rounded-xl p-3 flex items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="p-2 bg-[#10b981]/10 rounded-lg text-[#10b981] flex-shrink-0">
-                        <File className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate font-mono text-left">
-                          {file.name}
-                        </p>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                            {formatFileSize(file.size)}
-                          </span>
-                          <span className="text-slate-300 dark:text-slate-600">•</span>
-                          {isAligned ? (
-                            <span className="flex items-center gap-1 text-[11px] text-[#10b981] font-semibold">
-                              <CheckCircle className="w-3.5 h-3.5" />
-                              <span className="font-mono">{mappedKw.length} Keyword{mappedKw.length > 1 ? 's' : ''} mapped</span>
-                            </span>
-                          ) : (
-                            <span className="flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-500 font-semibold">
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              <span>No keyword mapped</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    
-                    <button
-                      onClick={() => handleRemoveFile(file.name)}
-                      className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors p-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-900/30 cursor-pointer flex-shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                  </>
                 );
-              })}
+              })()}
             </>
           )}
         </div>

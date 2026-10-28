@@ -1,6 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { SearchResult } from '../types';
-import { Search, Download, ArrowUpDown, CheckCircle2, AlertCircle, HelpCircle, FileX, ExternalLink, ChevronDown, ChevronUp } from 'lucide-react';
+import { Search, Download, ArrowUpDown, CheckCircle2, AlertCircle, HelpCircle, FileX, ExternalLink, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 
 interface SearchResultsTableProps {
   results: SearchResult[];
@@ -14,9 +14,18 @@ export default function SearchResultsTable({ results, onDownload, className = ''
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'FOUND' | 'NOT FOUND' | 'NO KEYWORD' | 'LOAD ERROR'>('ALL');
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
   
+  // Pagination State
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(50);
+
   // Sort state
   const [sortField, setSortField] = useState<'filename' | 'keyword' | 'status' | 'pageNumber'>('filename');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
+
+  // Reset to page 1 on filter or search change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, statusFilter, pageSize]);
 
   const handleSort = (field: 'filename' | 'keyword' | 'status' | 'pageNumber') => {
     if (sortField === field) {
@@ -104,6 +113,16 @@ export default function SearchResultsTable({ results, onDownload, className = ''
 
     return list;
   }, [results, searchTerm, statusFilter, sortField, sortDirection]);
+
+  // Pagination calculation
+  const totalPages = Math.ceil(filteredAndSortedResults.length / pageSize) || 1;
+  const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
+  const startIndex = (safeCurrentPage - 1) * pageSize;
+  const endIndex = Math.min(startIndex + pageSize, filteredAndSortedResults.length);
+
+  const paginatedResults = useMemo(() => {
+    return filteredAndSortedResults.slice(startIndex, endIndex);
+  }, [filteredAndSortedResults, startIndex, endIndex]);
 
   // Counts for filters
   const stats = useMemo(() => {
@@ -255,7 +274,7 @@ export default function SearchResultsTable({ results, onDownload, className = ''
                   </td>
                 </tr>
               ) : (
-                filteredAndSortedResults.map((result) => {
+                paginatedResults.map((result) => {
                   const isExpanded = expandedRows[result.id];
                   const hasSnippet = result.context && result.context !== '-';
                   const originalUrl = fileUrls[result.filename];
@@ -381,6 +400,74 @@ export default function SearchResultsTable({ results, onDownload, className = ''
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Footer */}
+        {filteredAndSortedResults.length > 0 && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl text-xs">
+            <div className="flex items-center gap-3 text-slate-600 dark:text-slate-400">
+              <span>
+                Showing <strong className="font-mono text-slate-800 dark:text-slate-200">{startIndex + 1}</strong> to{' '}
+                <strong className="font-mono text-slate-800 dark:text-slate-200">{endIndex}</strong> of{' '}
+                <strong className="font-mono text-purple-700 dark:text-purple-400">{filteredAndSortedResults.length.toLocaleString()}</strong> results
+              </span>
+              <div className="flex items-center gap-1.5 ml-2 border-l border-slate-200 dark:border-slate-700 pl-3">
+                <span>Rows:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono font-semibold text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-purple-500 cursor-pointer"
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                  <option value={200}>200</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setCurrentPage(1)}
+                disabled={safeCurrentPage === 1}
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors shadow-sm"
+                title="First Page"
+              >
+                <ChevronsLeft className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
+                disabled={safeCurrentPage === 1}
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors shadow-sm flex items-center gap-1"
+                title="Previous Page"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                <span className="hidden sm:inline">Prev</span>
+              </button>
+
+              <span className="px-3 py-1 font-mono font-bold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
+                {safeCurrentPage} / {totalPages}
+              </span>
+
+              <button
+                onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
+                disabled={safeCurrentPage >= totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors shadow-sm flex items-center gap-1"
+                title="Next Page"
+              >
+                <span className="hidden sm:inline">Next</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setCurrentPage(totalPages)}
+                disabled={safeCurrentPage >= totalPages}
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors shadow-sm"
+                title="Last Page"
+              >
+                <ChevronsRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

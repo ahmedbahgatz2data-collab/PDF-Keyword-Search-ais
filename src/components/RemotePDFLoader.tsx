@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { 
-  Link, Globe, Loader2, Plus, Shield, 
-  AlertTriangle, CheckCircle, Terminal, ArrowRight
+  Globe, Loader2, Plus, ShieldCheck, 
+  AlertTriangle, CheckCircle2, Info, X
 } from 'lucide-react';
-import { KeywordMapping, ActiveDownload } from '../types';
+import { KeywordMapping, ActiveDownload, DownloadBatchResult } from '../types';
 
 interface RemotePDFLoaderProps {
   uploadedFiles: File[];
@@ -13,7 +13,7 @@ interface RemotePDFLoaderProps {
   className?: string;
   activeDownloads: ActiveDownload[];
   isDownloading: boolean;
-  onDownloadRemotePDFs: (urls: string[]) => Promise<any>;
+  onDownloadRemotePDFs: (urls: string[]) => Promise<DownloadBatchResult | any>;
 }
 
 export default function RemotePDFLoader({
@@ -28,20 +28,22 @@ export default function RemotePDFLoader({
 }: RemotePDFLoaderProps) {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    type: 'success' | 'warning' | 'info';
+    title: string;
+    message: string;
+  } | null>(null);
 
   const handleFetchPDF = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!remoteUrl.trim()) return;
 
     setErrorText(null);
+    setNotice(null);
 
     // Extract all valid non-empty URLs (split by any whitespace, commas, or semicolons)
     const rawUrls = remoteUrl.split(/[\s,;]+/).map(u => u.trim());
-    const urlsToProcess = rawUrls.filter(u => {
-      if (!u) return false;
-      // Simple validation, allow strings that look like domains or full urls
-      return u.length > 3;
-    });
+    const urlsToProcess = rawUrls.filter(u => u && u.length > 3);
 
     if (urlsToProcess.length === 0) {
       setErrorText('يرجى إدخال رابط واحد صالح على الأقل.');
@@ -49,28 +51,36 @@ export default function RemotePDFLoader({
     }
 
     try {
-      const results = await onDownloadRemotePDFs(urlsToProcess);
-      const failed = results.filter((r: any) => !r.success);
-      if (failed.length > 0) {
-        setErrorText(
-          `اكتمل التحميل مع وجود أخطاء في (${failed.length}) من الروابط:\n` +
-          failed.map((f: any) => `[${f.url}]: ${f.error}`).join('\n') + 
-          `\n\nتوصية: يرجى التحقق من صحة الروابط أو استخدام ميزة الرفع المحلي 'Upload Local' لتجنب جدران الحماية.`
-        );
+      const result: DownloadBatchResult = await onDownloadRemotePDFs(urlsToProcess);
+
+      if (result && typeof result === 'object' && 'queuedCount' in result) {
+        const totalDupes = (result.duplicatesInBatch || 0) + (result.alreadyExistingCount || 0);
+
+        if (result.queuedCount === 0 && result.retriedCount === 0) {
+          // All entered URLs were duplicate in batch or currently loaded/in progress
+          setNotice({
+            type: 'warning',
+            title: 'تم منع تكرار التحميل وتوفير الموارد',
+            message: `جميع الروابط المدخلة (${result.totalSubmitted} رابط) مكررة في النص (${result.duplicatesInBatch}) أو موجودة حالياً في قائمة التحميل (${result.alreadyExistingCount}). تم تخطيها لتفادي تكرار التحميل واستهلاك الموارد.`
+          });
+        } else {
+          // Some or all were new unique URLs
+          setRemoteUrl(''); // Clear input on successful queueing
+          setNotice({
+            type: 'success',
+            title: 'تم بدء تحميل الروابط بنجاح (200 بالتوازي)',
+            message: totalDupes > 0
+              ? `جاري تحميل ${result.queuedCount + result.retriedCount} رابط جديد بنظام الطابور المتزامن.\nتم تخطي ${totalDupes} رابط مكرر (في النص أو موجود حالياً في التحميل).`
+              : `جاري تحميل ومعالجة ${result.queuedCount + result.retriedCount} رابط بنظام الطابور المتزامن السريع.`
+          });
+        }
       } else {
+        // Fallback for unexpected return type
         setRemoteUrl('');
       }
     } catch (err: any) {
       setErrorText(err.message || 'حدث خطأ غير متوقع أثناء معالجة الروابط.');
     }
-  };
-
-  const formatFileSize = (bytes: number) => {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
   return (
@@ -85,11 +95,20 @@ export default function RemotePDFLoader({
               <Globe className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-md font-semibold font-display text-slate-800 dark:text-slate-200">
-                2. Remote PDF Loader & Link Ingestion (تحميل روابط متعددة)
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-md font-semibold font-display text-slate-800 dark:text-slate-200">
+                  2. Remote PDF Loader & Link Ingestion (تحميل روابط متعددة)
+                </h3>
+                <span className="text-[10px] font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800/40">
+                  ⚡ 200 بالتوازي
+                </span>
+                <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800/40 flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                  <span>منع التكرار التلقائي</span>
+                </span>
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                تنزيل ومعالجة ملفات PDF مباشرة من روابط الويب دفعة واحدة وتجاوز الحجب
+                تنزيل ومعالجة ملفات PDF بنظام طابور متزامن ذكي (200 بالتوازي) مع فحص يمنع تكرار الروابط المتطابقة أو الموجودة حالياً
               </p>
             </div>
           </div>
@@ -98,9 +117,11 @@ export default function RemotePDFLoader({
         {/* Input Form */}
         <form onSubmit={handleFetchPDF} className="flex flex-col gap-4">
           <div className="flex-1 flex flex-col gap-1.5">
-            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 font-display flex justify-between">
+            <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 font-display flex flex-wrap justify-between gap-1">
               <span>PDF Document URLs / روابط ملفات الـ PDF المباشرة</span>
-              <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">يمكنك إدخال عدة روابط (كل رابط في سطر أو افصل بفاصلة)</span>
+              <span className="text-[10px] text-sky-600 dark:text-sky-400 font-bold">
+                يمكنك إدخال عدة روابط (كل رابط في سطر أو افصل بفاصلة) - سيتم فلترة المكرر تلقائياً
+              </span>
             </label>
             <div className="relative">
               <textarea
@@ -115,11 +136,16 @@ export default function RemotePDFLoader({
             </div>
           </div>
 
-          <div className="flex justify-end mt-2">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mt-1">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+              <span>فحص فوري ضد التكرار: يتم تخطي الروابط المحملة حالياً أو المكررة في النص تلقائياً لحفظ الوقت والبيانات.</span>
+            </div>
+
             <button
               type="submit"
               disabled={isDownloading || !remoteUrl.trim()}
-              className="w-full md:w-auto bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 disabled:from-slate-200 dark:disabled:from-slate-800 disabled:to-slate-200 dark:disabled:to-slate-800 text-white font-semibold text-sm py-3 px-8 rounded-xl transition-all duration-300 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed shadow-md hover:shadow-lg active:scale-98 cursor-pointer min-w-[150px]"
+              className="w-full sm:w-auto bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-600 hover:to-indigo-700 disabled:from-slate-200 dark:disabled:from-slate-800 disabled:to-slate-200 dark:disabled:to-slate-800 text-white font-semibold text-sm py-3 px-8 rounded-xl transition-all duration-300 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed shadow-md hover:shadow-lg active:scale-98 cursor-pointer min-w-[170px]"
             >
               {isDownloading ? (
                 <>
@@ -136,14 +162,55 @@ export default function RemotePDFLoader({
           </div>
         </form>
 
+        {/* Deduplication & Success Notice Banner */}
+        {notice && (
+          <div className={`p-4 rounded-2xl flex items-start justify-between gap-3 shadow-sm border transition-all duration-300 ${
+            notice.type === 'success'
+              ? 'bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/40 text-emerald-800 dark:text-emerald-300'
+              : notice.type === 'warning'
+              ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/40 text-amber-800 dark:text-amber-300'
+              : 'bg-sky-50/90 dark:bg-sky-950/30 border-sky-200 dark:border-sky-800/40 text-sky-800 dark:text-sky-300'
+          }`}>
+            <div className="flex items-start gap-3">
+              {notice.type === 'success' ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
+              ) : notice.type === 'warning' ? (
+                <ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+              ) : (
+                <Info className="w-5 h-5 text-sky-600 dark:text-sky-400 flex-shrink-0 mt-0.5" />
+              )}
+              <div className="text-right">
+                <p className="font-bold text-sm">{notice.title}</p>
+                <p className="mt-1 text-xs leading-relaxed whitespace-pre-line opacity-90">{notice.message}</p>
+              </div>
+            </div>
+            <button
+              onClick={() => setNotice(null)}
+              className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-all text-current opacity-70 hover:opacity-100 cursor-pointer"
+              title="إغلاق التنبيه"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* User-facing error message */}
         {errorText && (
-          <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40 text-rose-700 dark:text-rose-400 text-xs p-3.5 rounded-xl flex items-start gap-2.5 shadow-sm">
-            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-500 flex-shrink-0 mt-0.5" />
-            <div className="flex-1 text-right">
-              <p className="font-bold text-rose-800 dark:text-rose-300">تنبيه بخصوص تحميل الروابط</p>
-              <p className="mt-1 leading-relaxed text-rose-700 dark:text-rose-400 whitespace-pre-line">{errorText}</p>
+          <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40 text-rose-700 dark:text-rose-400 text-xs p-3.5 rounded-xl flex items-start justify-between gap-2.5 shadow-sm">
+            <div className="flex items-start gap-2.5 flex-1 text-right">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-500 flex-shrink-0 mt-0.5" />
+              <div className="flex-1">
+                <p className="font-bold text-rose-800 dark:text-rose-300">تنبيه بخصوص تحميل الروابط</p>
+                <p className="mt-1 leading-relaxed text-rose-700 dark:text-rose-400 whitespace-pre-line">{errorText}</p>
+              </div>
             </div>
+            <button
+              onClick={() => setErrorText(null)}
+              className="p-1 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-all text-rose-600 dark:text-rose-400 cursor-pointer"
+              title="إغلاق التنبيه"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
       </div>

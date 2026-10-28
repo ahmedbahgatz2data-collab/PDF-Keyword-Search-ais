@@ -9,16 +9,17 @@ export interface PDFPageData {
 }
 
 /**
- * Extracts text page-by-page from a PDF File object.
- * @param file The PDF File object
+ * Extracts text page-by-page from a PDF File or Blob object.
+ * @param file The PDF File or Blob object
  * @returns Array of page data containing page numbers and full text content, or null if loading fails
  */
-export async function extractTextFromPDF(file: File): Promise<PDFPageData[] | null> {
+export async function extractTextFromPDF(file: File | Blob): Promise<PDFPageData[] | null> {
+  let pdfDoc: any = null;
   try {
     const arrayBuffer = await file.arrayBuffer();
     // Load the document using the pdfjsLib library
     const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-    const pdfDoc = await loadingTask.promise;
+    pdfDoc = await loadingTask.promise;
     
     const pagesData: PDFPageData[] = [];
     
@@ -49,13 +50,25 @@ export async function extractTextFromPDF(file: File): Promise<PDFPageData[] | nu
         text: pageText,
       });
 
+      // Cleanup page resources
+      try {
+        page.cleanup();
+      } catch (e) {}
+
       // Yield control to the main thread after every page to prevent UI freezing and allow pause/cancel events to register instantly
       await new Promise(resolve => setTimeout(resolve, 0));
     }
     
     return pagesData;
   } catch (error) {
-    console.error(`Error parsing PDF ${file.name}:`, error);
+    const fileName = (file as any).name || 'PDF Document';
+    console.error(`Error parsing PDF ${fileName}:`, error);
     return null;
+  } finally {
+    if (pdfDoc) {
+      try {
+        await pdfDoc.destroy();
+      } catch (e) {}
+    }
   }
 }

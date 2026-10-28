@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { KeywordMapping } from '../types';
-import { Upload, FileText, Plus, Trash2, AlertCircle, FileSpreadsheet, ListPlus, CheckCircle, File } from 'lucide-react';
+import { Upload, FileText, Plus, Trash2, AlertCircle, FileSpreadsheet, ListPlus, CheckCircle, File, Search, ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface KeywordManagerProps {
   mappings: KeywordMapping;
@@ -34,6 +34,12 @@ export default function KeywordManager({
   // Bulk mapping state
   const [bulkKeywordsText, setBulkKeywordsText] = useState('');
   const [bulkSelectedFiles, setBulkSelectedFiles] = useState<string[]>([]);
+  const [bulkFileSearch, setBulkFileSearch] = useState('');
+
+  // Configured Keywords Search and Pagination State
+  const [mappingSearch, setMappingSearch] = useState('');
+  const [mappingPage, setMappingPage] = useState(1);
+  const mappingPageSize = 25;
   
   // File upload input refs
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -315,6 +321,26 @@ export default function KeywordManager({
 
   const totalKeywords = Object.values(mappings).reduce((acc, curr) => acc + curr.length, 0);
 
+  // Filter and paginate Configured Keywords
+  const allMappingEntries = useMemo(() => Object.entries(mappings), [mappings]);
+  
+  const filteredMappingEntries = useMemo(() => {
+    if (!mappingSearch.trim()) return allMappingEntries;
+    const lower = mappingSearch.toLowerCase();
+    return allMappingEntries.filter(([fileName, keywords]) => 
+      fileName.toLowerCase().includes(lower) || 
+      keywords.some(k => k.toLowerCase().includes(lower))
+    );
+  }, [allMappingEntries, mappingSearch]);
+
+  const totalMappingPages = Math.ceil(filteredMappingEntries.length / mappingPageSize) || 1;
+  const safeMappingPage = Math.min(Math.max(1, mappingPage), totalMappingPages);
+  const startMappingIndex = (safeMappingPage - 1) * mappingPageSize;
+  const endMappingIndex = Math.min(startMappingIndex + mappingPageSize, filteredMappingEntries.length);
+  const paginatedMappingEntries = useMemo(() => {
+    return filteredMappingEntries.slice(startMappingIndex, endMappingIndex);
+  }, [filteredMappingEntries, startMappingIndex, endMappingIndex]);
+
   return (
     <div className={`grid grid-cols-1 lg:grid-cols-12 gap-6 ${className}`}>
       {/* Upload & Form side */}
@@ -431,7 +457,7 @@ export default function KeywordManager({
                             onClick={() => setBulkSelectedFiles(pdfFiles.map(f => f.name))}
                             className="text-purple-600 dark:text-purple-400 hover:text-purple-800 dark:hover:text-purple-300 transition-colors cursor-pointer"
                           >
-                            Select All
+                            Select All ({pdfFiles.length})
                           </button>
                           <span>|</span>
                           <button
@@ -443,28 +469,49 @@ export default function KeywordManager({
                           </button>
                         </div>
                       </div>
+
+                      {pdfFiles.length > 10 && (
+                        <div className="relative">
+                          <Search className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <input
+                            type="text"
+                            placeholder="Filter files list..."
+                            value={bulkFileSearch}
+                            onChange={(e) => setBulkFileSearch(e.target.value)}
+                            className="w-full bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 text-[11px] pl-7 pr-2.5 py-1 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500 font-mono"
+                          />
+                        </div>
+                      )}
                       
                       <div className="max-h-[120px] overflow-y-auto bg-slate-50 dark:bg-slate-900/40 border border-slate-100 dark:border-slate-800 rounded-xl p-2 flex flex-col gap-1">
-                        {pdfFiles.map((file) => (
-                          <label
-                            key={file.name}
-                            className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 p-1.5 rounded-lg border border-slate-200/55 dark:border-slate-700/50 cursor-pointer transition-colors"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={bulkSelectedFiles.includes(file.name)}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setBulkSelectedFiles([...bulkSelectedFiles, file.name]);
-                                } else {
-                                  setBulkSelectedFiles(bulkSelectedFiles.filter(name => name !== file.name));
-                                }
-                              }}
-                              className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#8b5cf6] focus:ring-[#8b5cf6]"
-                            />
-                            <span className="truncate font-mono text-[11px] flex-1 text-slate-800 dark:text-slate-200">{file.name}</span>
-                          </label>
-                        ))}
+                        {pdfFiles
+                          .filter(f => !bulkFileSearch.trim() || f.name.toLowerCase().includes(bulkFileSearch.toLowerCase()))
+                          .slice(0, 50)
+                          .map((file) => (
+                            <label
+                              key={file.name}
+                              className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 p-1.5 rounded-lg border border-slate-200/55 dark:border-slate-700/50 cursor-pointer transition-colors"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={bulkSelectedFiles.includes(file.name)}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setBulkSelectedFiles([...bulkSelectedFiles, file.name]);
+                                  } else {
+                                    setBulkSelectedFiles(bulkSelectedFiles.filter(name => name !== file.name));
+                                  }
+                                }}
+                                className="rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[#8b5cf6] focus:ring-[#8b5cf6]"
+                              />
+                              <span className="truncate font-mono text-[11px] flex-1 text-slate-800 dark:text-slate-200">{file.name}</span>
+                            </label>
+                          ))}
+                        {pdfFiles.filter(f => !bulkFileSearch.trim() || f.name.toLowerCase().includes(bulkFileSearch.toLowerCase())).length > 50 && (
+                          <div className="text-[10px] text-center text-slate-400 py-1">
+                            ... Showing first 50 files (use search to find specific files)
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -725,39 +772,94 @@ export default function KeywordManager({
               </p>
             </div>
           ) : (
-            <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
-              {Object.entries(mappings).map(([fileName, keywords]) => (
-                <div
-                  key={fileName}
-                  className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200/60 dark:border-slate-800/80 rounded-xl p-3 flex flex-col gap-2 transition-all hover:border-slate-300 dark:hover:border-slate-700"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate pr-4 font-mono">
-                      {fileName}
-                    </span>
-                    <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200/40 dark:border-slate-700/50 flex-shrink-0">
-                      {keywords.length} kw
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {keywords.map((kw, idx) => (
-                      <span
-                        key={idx}
-                        className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition-all hover:border-rose-200 dark:hover:border-rose-900/50 group"
-                      >
-                        <span className="font-mono">{kw}</span>
-                        <button
-                          onClick={() => handleRemoveKeyword(fileName, kw)}
-                          className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors rounded p-0.5"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </span>
-                    ))}
+            <>
+              {/* Search filter for mapped files */}
+              {allMappingEntries.length > 5 && (
+                <div className="p-3 border-b border-slate-200 dark:border-slate-800">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Search mapped URLs, files or keywords..."
+                      value={mappingSearch}
+                      onChange={(e) => {
+                        setMappingSearch(e.target.value);
+                        setMappingPage(1);
+                      }}
+                      className="w-full bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-800 text-xs pl-8 pr-3 py-1.5 rounded-lg focus:outline-none focus:ring-1 focus:ring-purple-500"
+                    />
                   </div>
                 </div>
-              ))}
-            </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3">
+                {paginatedMappingEntries.length === 0 ? (
+                  <div className="text-center py-8 text-xs text-slate-400">
+                    No mapped files match your search.
+                  </div>
+                ) : (
+                  paginatedMappingEntries.map(([fileName, keywords]) => (
+                    <div
+                      key={fileName}
+                      className="bg-slate-50 dark:bg-slate-900/40 border border-slate-200/60 dark:border-slate-800/80 rounded-xl p-3 flex flex-col gap-2 transition-all hover:border-slate-300 dark:hover:border-slate-700"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate pr-4 font-mono">
+                          {fileName}
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200/40 dark:border-slate-700/50 flex-shrink-0">
+                          {keywords.length} kw
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {keywords.map((kw, idx) => (
+                          <span
+                            key={idx}
+                            className="inline-flex items-center gap-1.5 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 transition-all hover:border-rose-200 dark:hover:border-rose-900/50 group"
+                          >
+                            <span className="font-mono">{kw}</span>
+                            <button
+                              onClick={() => handleRemoveKeyword(fileName, kw)}
+                              className="text-slate-400 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors rounded p-0.5"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Pagination footer for Configured Keywords */}
+              {filteredMappingEntries.length > mappingPageSize && (
+                <div className="flex items-center justify-between px-3 py-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 bg-slate-50/50 dark:bg-slate-900/30 rounded-b-2xl">
+                  <span>
+                    {startMappingIndex + 1}-{endMappingIndex} of {filteredMappingEntries.length} files
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => setMappingPage(prev => Math.max(1, prev - 1))}
+                      disabled={safeMappingPage === 1}
+                      className="p-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="px-1.5 font-mono font-bold text-slate-700 dark:text-slate-300">
+                      {safeMappingPage}/{totalMappingPages}
+                    </span>
+                    <button
+                      onClick={() => setMappingPage(prev => Math.min(totalMappingPages, prev + 1))}
+                      disabled={safeMappingPage >= totalMappingPages}
+                      className="p-1 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

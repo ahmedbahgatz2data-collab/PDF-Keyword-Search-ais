@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { SearchResult, KeywordMapping, SearchProgress, SearchSession, ActiveDownload } from './types';
+import { SearchResult, KeywordMapping, SearchProgress, SearchSession, ActiveDownload, DownloadBatchResult } from './types';
 import { extractTextFromPDF } from './utils/pdfParser';
 import KeywordManager from './components/KeywordManager';
 import PDFFileUploader from './components/PDFFileUploader';
@@ -7,35 +7,28 @@ import RemotePDFLoader from './components/RemotePDFLoader';
 import SearchResultsTable from './components/SearchResultsTable';
 import { Play, RotateCcw, FileSearch, Search, Cpu, Sparkles, CheckCircle2, Shield, ShieldAlert, Sun, Moon, Pause, XCircle, Download, Eye, EyeOff } from 'lucide-react';
 import { motion } from 'motion/react';
-import { storePDF, getAllPDFs, deletePDF, clearAllPDFs } from './utils/pdfStore';
+import { storePDF, getAllPDFs, deletePDF, clearAllPDFs, getPDF, getAllPDFNames } from './utils/pdfStore';
+import { normalizePdfUrl, getFilenameFromUrl, deduplicateUrls } from './utils/urlUtils';
 
 export default function App() {
   // Application State
   const [keywordMappings, setKeywordMappings] = useState<KeywordMapping>(() => {
-    const saved = localStorage.getItem('pdf_scraper_keyword_mappings');
-    return saved ? JSON.parse(saved) : {};
+    try {
+      const saved = localStorage.getItem('pdf_scraper_keyword_mappings');
+      return saved ? JSON.parse(saved) : {};
+    } catch (e) {
+      return {};
+    }
   });
   const [pdfFiles, setPdfFiles] = useState<File[]>([]);
 
-  // Load files from IndexedDB on startup
+  // Load files from IndexedDB on startup (lightweight reference without filling RAM with gigabytes of Blobs)
   useEffect(() => {
     const loadStoredFiles = async () => {
       try {
-        const stored = await getAllPDFs();
-        if (stored && stored.length > 0) {
-          const files = stored.map(s => {
-            try {
-              return new File([s.blob], s.name, { type: 'application/pdf' });
-            } catch (e) {
-              const file = new Blob([s.blob], { type: 'application/pdf' }) as any;
-              Object.defineProperty(file, 'name', {
-                value: s.name,
-                writable: false,
-                configurable: true
-              });
-              return file as File;
-            }
-          });
+        const names = await getAllPDFNames();
+        if (names && names.length > 0) {
+          const files = names.map(name => new File([], name, { type: 'application/pdf' }));
           setPdfFiles(files);
         }
       } catch (error) {
@@ -46,22 +39,42 @@ export default function App() {
   }, []);
 
   const handleFilesChange = async (newFiles: File[]) => {
+    // Deduplicate incoming files by name (case-insensitive) to prevent any duplicates
+    const uniqueFilesMap = new Map<string, File>();
+    for (const f of newFiles) {
+      const key = f.name.toLowerCase().trim();
+      if (!uniqueFilesMap.has(key)) {
+        uniqueFilesMap.set(key, f);
+      }
+    }
+    const deduplicatedFiles = Array.from(uniqueFilesMap.values());
+
     try {
       // Find removed files
-      const removed = pdfFiles.filter(f => !newFiles.some(nf => nf.name === f.name));
+      const removed = pdfFiles.filter(f => !deduplicatedFiles.some(nf => nf.name.toLowerCase().trim() === f.name.toLowerCase().trim()));
       for (const f of removed) {
         await deletePDF(f.name);
       }
+
+      if (removed.length > 0) {
+        const removedNames = new Set(removed.map(r => r.name.toLowerCase().trim()));
+        setActiveDownloads(prev => prev.filter(dl => !removedNames.has(dl.name.toLowerCase().trim())));
+        setFileUrls(prev => {
+          const next = { ...prev };
+          removed.forEach(r => delete next[r.name]);
+          return next;
+        });
+      }
       
       // Find added files
-      const added = newFiles.filter(nf => !pdfFiles.some(f => f.name === nf.name));
+      const added = deduplicatedFiles.filter(nf => !pdfFiles.some(f => f.name.toLowerCase().trim() === nf.name.toLowerCase().trim()));
       for (const f of added) {
         await storePDF(f.name, f);
       }
     } catch (e) {
       console.error('Error syncing file changes with IndexedDB:', e);
     }
-    setPdfFiles(newFiles);
+    setPdfFiles(deduplicatedFiles);
   };
 
   const [searchResults, setSearchResults] = useState<SearchResult[]>(() => {
@@ -151,17 +164,39 @@ export default function App() {
 
   useEffect(() => {
     const handler = setTimeout(() => {
-      localStorage.setItem('pdf_scraper_search_results', JSON.stringify(searchResults));
+      try {
+        const capped = searchResults.slice(-300);
+        localStorage.setItem('pdf_scraper_search_results', JSON.stringify(capped));
+      } catch (e) {
+        console.warn('LocalStorage limit reached for search results, skipping cache:', e);
+      }
     }, 1000);
     return () => clearTimeout(handler);
   }, [searchResults]);
 
   useEffect(() => {
     const handler = setTimeout(() => {
-      localStorage.setItem('pdf_scraper_active_downloads', JSON.stringify(activeDownloads));
+      try {
+        const capped = activeDownloads.slice(-300);
+        localStorage.setItem('pdf_scraper_active_downloads', JSON.stringify(capped));
+      } catch (e) {
+        console.warn('LocalStorage limit reached for active downloads, skipping cache:', e);
+      }
     }, 1000);
     return () => clearTimeout(handler);
   }, [activeDownloads]);
+
+  // Debounced persistence for fileUrls to avoid synchronous blocking with thousands of items
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      try {
+        localStorage.setItem('pdf_scraper_file_urls', JSON.stringify(fileUrls));
+      } catch (e) {
+        console.warn('LocalStorage limit reached for fileUrls:', e);
+      }
+    }, 1000);
+    return () => clearTimeout(handler);
+  }, [fileUrls]);
 
   const formatFileSize = (bytes: number) => {
     if (bytes === 0) return '0 B';
@@ -170,6 +205,8 @@ export default function App() {
     const i = Math.floor(Math.log(bytes) / Math.log(k));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
+
+  const DOWNLOAD_CONCURRENCY = 200;
 
   const executeDownload = async (dl: ActiveDownload): Promise<{ success: boolean; file?: File }> => {
     if (downloadsCancelledRef.current) {
@@ -182,29 +219,13 @@ export default function App() {
     // Set status to downloading
     setActiveDownloads(prev =>
       prev.map(item =>
-        item.id === dl.id ? { ...item, status: 'downloading', progress: 10, error: undefined } : item
+        item.id === dl.id ? { ...item, status: 'downloading', progress: 20, error: undefined } : item
       )
     );
 
     // Create abort controller
     const controller = new AbortController();
     downloadAbortControllers.current[dl.id] = controller;
-
-    // Simulate a progressive progress bar while fetching
-    let currentProgress = 10;
-    const progressInterval = setInterval(() => {
-      if (currentProgress < 90) {
-        currentProgress += Math.floor(Math.random() * 8) + 4;
-        if (currentProgress > 90) currentProgress = 90;
-        setActiveDownloads(prev =>
-          prev.map(item =>
-            item.id === dl.id && item.status === 'downloading'
-              ? { ...item, progress: currentProgress }
-              : item
-          )
-        );
-      }
-    }, 400);
 
     try {
       const response = await fetch('/api/fetch-pdf', {
@@ -220,7 +241,6 @@ export default function App() {
       });
 
       const data = await response.json();
-      clearInterval(progressInterval);
 
       if (!response.ok || !data.success) {
         throw new Error(data.error || `HTTP ${response.status}`);
@@ -251,17 +271,12 @@ export default function App() {
       };
 
       const resolvedName = data.filename || dl.url;
-      const pdfFile = createPdfFile(pdfBlob, resolvedName);
 
       // Store in IndexedDB
       await storePDF(resolvedName, pdfBlob);
 
       // Track Name-to-URL associations
-      setFileUrls(prev => {
-        const updated = { ...prev, [resolvedName]: dl.url };
-        localStorage.setItem('pdf_scraper_file_urls', JSON.stringify(updated));
-        return updated;
-      });
+      setFileUrls(prev => ({ ...prev, [resolvedName]: dl.url }));
 
       // Update active downloads status to completed
       setActiveDownloads(prev =>
@@ -270,10 +285,11 @@ export default function App() {
         )
       );
 
-      // Append to pdfFiles
+      // Append lightweight reference to pdfFiles (data safely stored in IndexedDB without consuming gigabytes of RAM)
+      const lightweightFile = new File([], resolvedName, { type: 'application/pdf' });
       setPdfFiles(prev => {
-        if (prev.some(f => f.name === pdfFile.name)) return prev;
-        return [...prev, pdfFile];
+        if (prev.some(f => f.name.toLowerCase().trim() === lightweightFile.name.toLowerCase().trim())) return prev;
+        return [...prev, lightweightFile];
       });
 
       // Copy mapping if resolved name is different
@@ -295,10 +311,9 @@ export default function App() {
         return updated;
       });
 
-      return { success: true, file: pdfFile };
+      return { success: true, file: lightweightFile };
 
     } catch (err: any) {
-      clearInterval(progressInterval);
       if (err.name === 'AbortError') {
         setActiveDownloads(prev =>
           prev.map(item =>
@@ -311,96 +326,183 @@ export default function App() {
       
       setActiveDownloads(prev =>
         prev.map(item =>
-          item.id === dl.id ? { ...item, status: 'failed', error: errMsg } : item
+          item.id === dl.id ? { ...item, status: 'failed', error: errMsg, progress: 0 } : item
         )
       );
 
       return { success: false };
     } finally {
-      clearInterval(progressInterval);
       delete downloadAbortControllers.current[dl.id];
     }
   };
 
-  const downloadRemotePDFs = async (urls: string[]) => {
-    if (urls.length === 0) return [];
-
-    // Filter out already processed or processing URLs to prevent duplicates
-    const existingUrls = new Set(
-      activeDownloads
-        .filter(dl => dl.status === 'completed' || dl.status === 'downloading' || dl.status === 'pending')
-        .map(dl => dl.url.trim().toLowerCase())
-    );
-
-    const urlsToProcess = urls
-      .map(u => u.trim())
-      .filter(u => u.length > 3)
-      .map(url => {
-        let formattedUrl = url;
-        if (!/^https?:\/\//i.test(formattedUrl)) {
-          formattedUrl = `https://${formattedUrl}`;
-        }
-        return formattedUrl;
-      })
-      .filter(formattedUrl => !existingUrls.has(formattedUrl.toLowerCase()));
-
-    if (urlsToProcess.length === 0) {
-      return [];
-    }
+  // Controlled Concurrency Queue with 200 Workers in Parallel
+  const runDownloadQueue = async (itemsToDownload: ActiveDownload[]) => {
+    if (itemsToDownload.length === 0) return;
 
     setIsDownloading(true);
     setIsDownloadsPaused(false);
     downloadsPausedRef.current = false;
     downloadsCancelledRef.current = false;
 
-    // Initialize in active downloads state
-    const newDownloads: ActiveDownload[] = urlsToProcess.map(url => {
+    let currentIndex = 0;
+    const total = itemsToDownload.length;
+    const concurrency = Math.min(DOWNLOAD_CONCURRENCY, total);
+
+    const worker = async () => {
+      while (true) {
+        if (downloadsCancelledRef.current) break;
+
+        // Handle pause state
+        while (downloadsPausedRef.current) {
+          if (downloadsCancelledRef.current) break;
+          await new Promise(r => setTimeout(r, 200));
+        }
+        if (downloadsCancelledRef.current) break;
+
+        const idx = currentIndex++;
+        if (idx >= total) break;
+
+        const dl = itemsToDownload[idx];
+        await executeDownload(dl);
+      }
+    };
+
+    const workers = Array.from({ length: concurrency }, () => worker());
+    await Promise.all(workers);
+
+    setActiveDownloads(prev => {
+      const hasActive = prev.some(item => item.status === 'downloading' || item.status === 'pending');
+      if (!hasActive) {
+        setIsDownloading(false);
+      }
+      return prev;
+    });
+  };
+
+  const downloadRemotePDFs = async (urls: string[]): Promise<DownloadBatchResult> => {
+    if (urls.length === 0) {
       return {
-        id: `download-${Date.now()}-${Math.random()}`,
-        url: url,
-        name: url,
-        status: 'pending',
-        progress: 0,
+        totalSubmitted: 0,
+        uniqueSubmitted: 0,
+        duplicatesInBatch: 0,
+        alreadyExistingCount: 0,
+        queuedCount: 0,
+        retriedCount: 0,
+        success: true,
       };
+    }
+
+    // 1. Strict exact deduplication within this submission batch as-is (no modification, no alteration)
+    const { uniqueUrls, duplicatesCount: duplicatesInBatch } = deduplicateUrls(urls);
+
+    // 2. Build fast lookup maps ONLY for currently present active downloads
+    // A URL is ONLY considered existing if it is currently in activeDownloads with completed, downloading, or pending status.
+    // If it was downloaded previously but is not currently present in activeDownloads, it is NOT a duplicate.
+    const currentActiveMap = new Map<string, ActiveDownload>();
+    const failedToRetryMap = new Map<string, ActiveDownload>();
+
+    activeDownloads.forEach(dl => {
+      const exactUrl = dl.url.trim();
+      if (!exactUrl) return;
+
+      if (dl.status === 'completed' || dl.status === 'downloading' || dl.status === 'pending') {
+        currentActiveMap.set(exactUrl, dl);
+      } else if (dl.status === 'failed') {
+        failedToRetryMap.set(exactUrl, dl);
+      }
     });
 
-    setActiveDownloads(prev => [...prev, ...newDownloads]);
+    const newDownloads: ActiveDownload[] = [];
+    const itemsToRetry: ActiveDownload[] = [];
+    let alreadyExistingCount = 0;
 
-    // Maximum speed: trigger all downloads fully in parallel!
-    const downloadPromises = newDownloads.map(async (dl) => {
-      if (downloadsCancelledRef.current) {
-        setActiveDownloads(prev =>
-          prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل' } : item)
-        );
+    uniqueUrls.forEach((url, i) => {
+      const exactUrl = url.trim();
+
+      // Check if URL is currently loaded or in-progress
+      if (currentActiveMap.has(exactUrl)) {
+        alreadyExistingCount++;
         return;
       }
 
-      while (downloadsPausedRef.current) {
-        if (downloadsCancelledRef.current) {
-          setActiveDownloads(prev =>
-            prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل' } : item)
-          );
-          return;
-        }
-        await new Promise(r => setTimeout(r, 100));
+      // Check if URL previously failed in the current list -> allow retry
+      if (failedToRetryMap.has(exactUrl)) {
+        const failedDl = failedToRetryMap.get(exactUrl)!;
+        itemsToRetry.push(failedDl);
+        failedToRetryMap.delete(exactUrl);
+        return;
       }
 
-      await executeDownload(dl);
+      // Fresh unique download to queue
+      const inferredFilename = getFilenameFromUrl(exactUrl);
+      const newDl: ActiveDownload = {
+        id: `download-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`,
+        url: exactUrl, // Stored exactly as entered without modifications
+        name: inferredFilename || exactUrl,
+        status: 'pending',
+        progress: 0,
+      };
+
+      newDownloads.push(newDl);
+      currentActiveMap.set(exactUrl, newDl);
     });
 
-    await Promise.all(downloadPromises);
+    // Update activeDownloads state for retried items
+    if (itemsToRetry.length > 0) {
+      const retryIds = new Set(itemsToRetry.map(item => item.id));
+      setActiveDownloads(prev =>
+        prev.map(item =>
+          retryIds.has(item.id)
+            ? { ...item, status: 'pending', progress: 0, error: undefined }
+            : item
+        )
+      );
+    }
 
-    setIsDownloading(false);
-    return [];
+    // Append new downloads to state
+    if (newDownloads.length > 0) {
+      setActiveDownloads(prev => [...prev, ...newDownloads]);
+    }
+
+    // Queue downloads if any items need downloading
+    const toExecute = [...itemsToRetry, ...newDownloads];
+    if (toExecute.length > 0) {
+      runDownloadQueue(toExecute);
+    }
+
+    return {
+      totalSubmitted: urls.length,
+      uniqueSubmitted: uniqueUrls.length,
+      duplicatesInBatch,
+      alreadyExistingCount,
+      queuedCount: newDownloads.length,
+      retriedCount: itemsToRetry.length,
+      success: true,
+    };
   };
 
   const removeDownload = (id: string) => {
+    const dl = activeDownloads.find(item => item.id === id);
     setActiveDownloads(prev => prev.filter(item => item.id !== id));
+    if (dl && dl.name) {
+      setPdfFiles(prev => prev.filter(f => f.name.toLowerCase().trim() !== dl.name.toLowerCase().trim()));
+      deletePDF(dl.name).catch(console.error);
+      setFileUrls(prev => {
+        const next = { ...prev };
+        delete next[dl.name];
+        return next;
+      });
+    }
   };
 
   const retryDownload = async (id: string) => {
     const dl = activeDownloads.find(item => item.id === id);
     if (!dl) return;
+
+    setActiveDownloads(prev =>
+      prev.map(item => item.id === id ? { ...item, status: 'pending', error: undefined, progress: 0 } : item)
+    );
 
     setIsDownloading(true);
     setIsDownloadsPaused(false);
@@ -423,40 +525,13 @@ export default function App() {
     const failed = activeDownloads.filter(d => d.status === 'failed');
     if (failed.length === 0) return;
 
-    setIsDownloading(true);
-    setIsDownloadsPaused(false);
-    downloadsPausedRef.current = false;
-    downloadsCancelledRef.current = false;
-
     // Reset failed to pending
     setActiveDownloads(prev =>
-      prev.map(item => item.status === 'failed' ? { ...item, status: 'pending', error: undefined } : item)
+      prev.map(item => item.status === 'failed' ? { ...item, status: 'pending', error: undefined, progress: 0 } : item)
     );
 
-    const downloadPromises = failed.map(async (dl) => {
-      if (downloadsCancelledRef.current) {
-        setActiveDownloads(prev =>
-          prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل' } : item)
-        );
-        return;
-      }
-
-      while (downloadsPausedRef.current) {
-        if (downloadsCancelledRef.current) {
-          setActiveDownloads(prev =>
-            prev.map(item => item.id === dl.id ? { ...item, status: 'failed', error: 'تم إلغاء التحميل' } : item)
-          );
-          return;
-        }
-        await new Promise(r => setTimeout(r, 100));
-      }
-
-      await executeDownload(dl);
-    });
-
-    await Promise.all(downloadPromises);
-
-    setIsDownloading(false);
+    // Run failed downloads with the concurrency queue
+    await runDownloadQueue(failed);
   };
 
   // Download Control Functions
@@ -484,16 +559,7 @@ export default function App() {
 
     const pending = activeDownloads.filter(dl => dl.status === 'pending');
     if (pending.length > 0) {
-      setIsDownloading(true);
-      const downloadPromises = pending.map(async (dl) => {
-        if (downloadsCancelledRef.current) return;
-        while (downloadsPausedRef.current) {
-          await new Promise(r => setTimeout(r, 100));
-        }
-        await executeDownload(dl);
-      });
-      await Promise.all(downloadPromises);
-      setIsDownloading(false);
+      await runDownloadQueue(pending);
     }
   };
 
@@ -554,6 +620,7 @@ export default function App() {
     setPdfFiles([]);
     setActiveDownloads([]);
     setSearchResults([]);
+    setFileUrls({});
     setProgress({
       total: 0,
       current: 0,
@@ -562,12 +629,17 @@ export default function App() {
     });
     localStorage.removeItem('pdf_scraper_search_results');
     localStorage.removeItem('pdf_scraper_active_downloads');
+    localStorage.removeItem('pdf_scraper_file_urls');
     await clearAllPDFs();
   };
 
   // Automatically persist keywordMappings whenever they change
   useEffect(() => {
-    localStorage.setItem('pdf_scraper_keyword_mappings', JSON.stringify(keywordMappings));
+    try {
+      localStorage.setItem('pdf_scraper_keyword_mappings', JSON.stringify(keywordMappings));
+    } catch (e) {
+      console.warn('LocalStorage limit reached for keyword mappings:', e);
+    }
   }, [keywordMappings]);
 
   const handleMappingsChange = (newMappings: KeywordMapping) => {
@@ -716,7 +788,12 @@ export default function App() {
           // Skip file with no keywords mapped
         } else {
           // Extract text pages from PDF
-          const pages = await extractTextFromPDF(file);
+          // Retrieve blob on-demand from IndexedDB to maintain near-zero RAM footprint
+          let fileBlob: Blob | File | null = file.size > 0 ? file : await getPDF(file.name);
+          if (!fileBlob) {
+            fileBlob = file;
+          }
+          const pages = await extractTextFromPDF(fileBlob);
 
           // Scenario: Failed to load/parse the PDF file
           if (pages === null) {

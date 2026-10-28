@@ -60,6 +60,24 @@ export async function getPDF(name: string): Promise<Blob | null> {
   }
 }
 
+export async function getAllPDFNames(): Promise<string[]> {
+  try {
+    const db = await initDB();
+    return new Promise<string[]>((resolve, reject) => {
+      const transaction = db.transaction(STORE_NAME, 'readonly');
+      const store = transaction.objectStore(STORE_NAME);
+      const request = store.getAllKeys();
+      request.onsuccess = () => {
+        resolve((request.result as string[]) || []);
+      };
+      request.onerror = () => reject(request.error);
+    });
+  } catch (error) {
+    console.error('Failed to get all PDF names from IndexedDB:', error);
+    return [];
+  }
+}
+
 export async function getAllPDFs(): Promise<{ name: string; blob: Blob }[]> {
   try {
     const db = await initDB();

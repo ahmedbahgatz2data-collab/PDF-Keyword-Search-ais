@@ -44,3 +44,13 @@ export interface ActiveDownload {
   error?: string;
 }
 
+export interface DownloadBatchResult {
+  totalSubmitted: number;
+  uniqueSubmitted: number;
+  duplicatesInBatch: number;
+  alreadyExistingCount: number;
+  queuedCount: number;
+  retriedCount: number;
+  success: boolean;
+}
+
