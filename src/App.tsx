@@ -5,10 +5,11 @@ import KeywordManager from './components/KeywordManager';
 import PDFFileUploader from './components/PDFFileUploader';
 import RemotePDFLoader from './components/RemotePDFLoader';
 import SearchResultsTable from './components/SearchResultsTable';
-import { Play, RotateCcw, FileSearch, Search, Cpu, Sparkles, CheckCircle2, Shield, ShieldAlert, Sun, Moon, Pause, XCircle, Download, Eye, EyeOff } from 'lucide-react';
+import { Play, RotateCcw, FileSearch, Search, Cpu, Sparkles, CheckCircle2, Shield, ShieldAlert, Sun, Moon, Pause, XCircle, Download, FileSpreadsheet, Eye, EyeOff } from 'lucide-react';
 import { motion } from 'motion/react';
 import { storePDF, getAllPDFs, deletePDF, clearAllPDFs, getPDF, getAllPDFNames } from './utils/pdfStore';
 import { normalizePdfUrl, getFilenameFromUrl, deduplicateUrls } from './utils/urlUtils';
+import { exportResultsToExcel, exportResultsToTxt } from './utils/exportUtils';
 
 export default function App() {
   // Application State
@@ -666,24 +667,14 @@ export default function App() {
     setKeywordMappings(updated);
   };
 
+  const downloadResultsExcel = (resultsToDownload = searchResults) => {
+    if (resultsToDownload.length === 0) return;
+    exportResultsToExcel(resultsToDownload, fileUrls, 'Search_Results_Report.xlsx');
+  };
+
   const downloadResultsTxt = (resultsToDownload = searchResults) => {
     if (resultsToDownload.length === 0) return;
-
-    let txtContent = `File Name\tOriginal URL\tKeyword\tStatus\tPage Number\tMatched Context\n`;
-
-    resultsToDownload.forEach((r) => {
-      const originalUrl = fileUrls[r.filename] || '';
-      const safeContext = r.context ? r.context.replace(/\r?\n/g, ' ').replace(/\t/g, ' ').trim() : '-';
-      txtContent += `${r.filename}\t${originalUrl}\t${r.keyword}\t${r.status}\t${r.pageNumber || '-'}\t${safeContext}\n`;
-    });
-
-    const blob = new Blob([txtContent], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'results.txt';
-    link.click();
-    URL.revokeObjectURL(url);
+    exportResultsToTxt(resultsToDownload, fileUrls, 'results.txt');
   };
 
   // Start search algorithm
@@ -949,9 +940,9 @@ export default function App() {
       return;
     }
 
-    // Automatically trigger results download when search completes
+    // Automatically trigger Excel results download when search completes (preserves keywords and leading zeros strictly as Text)
     if (finalMergedResults.length > 0) {
-      downloadResultsTxt(finalMergedResults);
+      downloadResultsExcel(finalMergedResults);
     }
 
     // Save search history
@@ -1214,14 +1205,24 @@ export default function App() {
                   
                   <div className="flex flex-wrap items-center gap-2.5 self-end sm:self-auto flex-shrink-0">
                     {searchResults.length > 0 && (
-                      <button
-                        onClick={() => downloadResultsTxt()}
-                        className="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800/40 rounded-xl text-xs font-bold transition-all hover:bg-blue-100 dark:hover:bg-blue-950/50 flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
-                        title="تحميل نتائج التحليل المستخرجة حتى الآن"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>تحميل النتائج الحالية (Download Current)</span>
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => downloadResultsExcel()}
+                          className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/40 rounded-xl text-xs font-bold transition-all hover:bg-emerald-100 dark:hover:bg-emerald-950/50 flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                          title="تحميل نتائج التحليل في ملف إكسيل (.xlsx) يحافظ على الأصفار والنصوص كـ Text"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                          <span>تحميل Excel (.xlsx)</span>
+                        </button>
+                        <button
+                          onClick={() => downloadResultsTxt()}
+                          className="px-3 py-1.5 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800/40 rounded-xl text-xs font-bold transition-all hover:bg-blue-100 dark:hover:bg-blue-950/50 flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                          title="تحميل نتائج التحليل في ملف نصي (.txt)"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>تحميل TXT</span>
+                        </button>
+                      </div>
                     )}
                     {isSearching && (
                       <>
@@ -1310,15 +1311,26 @@ export default function App() {
                     )}
                   </button>
 
-                  {/* Direct download at any time */}
-                  <button
-                    onClick={() => downloadResultsTxt()}
-                    className="px-3.5 py-2 bg-[#7c3aed] hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
-                    title="تحميل نتائج التحليل في ملف نصي"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>تحميل التقرير الكامل (Download Report)</span>
-                  </button>
+                  {/* Direct download buttons */}
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => downloadResultsExcel()}
+                      className="px-3.5 py-2 bg-[#107c41] hover:bg-[#0f6b38] text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                      title="تحميل التقرير كملف إكسيل حقيقي (.xlsx) يحافظ على الأصفار والنصوص بالكامل كـ Text"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>تحميل تقرير Excel (.xlsx)</span>
+                    </button>
+
+                    <button
+                      onClick={() => downloadResultsTxt()}
+                      className="px-3 py-2 bg-[#7c3aed] hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-102"
+                      title="تحميل نتائج التحليل في ملف نصي مجدول (.txt)"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>تحميل TXT (.txt)</span>
+                    </button>
+                  </div>
                 </div>
               </div>
               
@@ -1326,6 +1338,7 @@ export default function App() {
                 <SearchResultsTable
                   results={searchResults}
                   onDownload={downloadResultsTxt}
+                  onDownloadExcel={downloadResultsExcel}
                   fileUrls={fileUrls}
                 />
               ) : (

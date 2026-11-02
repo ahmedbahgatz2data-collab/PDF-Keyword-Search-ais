@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import { KeywordMapping } from '../types';
 import { Upload, FileText, Plus, Trash2, AlertCircle, FileSpreadsheet, ListPlus, CheckCircle, File, Search, ChevronLeft, ChevronRight } from 'lucide-react';
 
@@ -156,17 +157,57 @@ export default function KeywordManager({
     setPasteText('');
   };
 
+  const parseAndApplyFile = async (file: File) => {
+    try {
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
+        const buffer = await file.arrayBuffer();
+        // raw: false ensures strings like "014" or "007" are preserved with leading zeros
+        const wb = XLSX.read(buffer, { type: 'array', cellText: true, raw: false });
+        const firstSheetName = wb.SheetNames[0];
+        const sheet = wb.Sheets[firstSheetName];
+        const rows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, raw: false, defval: '' });
+
+        let constructedText = '';
+        rows.forEach((row) => {
+          if (!row || row.length < 2) return;
+          const col0 = String(row[0] || '').trim();
+          // Skip header row if it contains 'URL' / 'File Name'
+          if (/^(url|file|file\s*name|original\s*url|link)$/i.test(col0) && /^(keyword|key|keywords|words|term)$/i.test(String(row[1] || '').trim())) {
+            return;
+          }
+          if (col0) {
+            const keywords = row.slice(1).map(c => String(c || '').trim()).filter(Boolean).join(', ');
+            if (keywords) {
+              constructedText += `${col0}\t${keywords}\n`;
+            }
+          }
+        });
+
+        if (constructedText.trim()) {
+          processText(constructedText);
+        } else {
+          setError("لم يتم العثور على أعمدة صالحة للروابط والكلمات في ملف الإكسيل. تأكد أن العمود الأول للملف أو الرابط والأعمدة التالية للكلمات.");
+        }
+      } else {
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          const content = event.target?.result as string;
+          processText(content);
+        };
+        reader.readAsText(file);
+      }
+    } catch (err) {
+      console.error('Error importing file:', err);
+      setError("فشل قراءة الملف. يرجى التأكد من صحة تنسيق ملف .txt أو .csv أو .xlsx.");
+    }
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-      processText(content);
-      e.target.value = '';
-    };
-    reader.readAsText(file);
+    parseAndApplyFile(file);
+    e.target.value = '';
   };
 
   // Drag-and-drop support
@@ -187,15 +228,11 @@ export default function KeywordManager({
 
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
-      if (file.name.endsWith('.txt')) {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const content = event.target?.result as string;
-          processText(content);
-        };
-        reader.readAsText(file);
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.txt') || lower.endsWith('.tsv') || lower.endsWith('.csv') || lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+        parseAndApplyFile(file);
       } else {
-        setError("Only .txt files are supported for keyword maps.");
+        setError("الملفات المدعومة هي: .xlsx, .xls, .csv, .tsv, .txt");
       }
     }
   };
@@ -281,26 +318,57 @@ export default function KeywordManager({
   };
 
   // Bulk List upload handler
-  const handleBulkImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleBulkImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-      const keywords = content
-        .split(/\r?\n/)
-        .map(k => k.trim())
-        .filter(k => k.length > 0);
-      
-      if (keywords.length > 0) {
-        setBulkKeywordsText(keywords.join(', '));
-        setError(null);
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+        const buffer = await file.arrayBuffer();
+        const wb = XLSX.read(buffer, { type: 'array', cellText: true, raw: false });
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, raw: false, defval: '' });
+        const keywords: string[] = [];
+        rows.forEach(r => {
+          if (!r) return;
+          r.forEach(cell => {
+            const str = String(cell || '').trim();
+            if (str && !keywords.includes(str)) {
+              keywords.push(str);
+            }
+          });
+        });
+
+        if (keywords.length > 0) {
+          setBulkKeywordsText(keywords.join(', '));
+          setError(null);
+        } else {
+          setError("لم يتم العثور على كلمات في ملف الإكسيل.");
+        }
       } else {
-        setError("No keywords found in the selected file.");
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          const content = event.target?.result as string;
+          const keywords = content
+            .split(/\r?\n/)
+            .map(k => k.trim())
+            .filter(k => k.length > 0);
+          
+          if (keywords.length > 0) {
+            setBulkKeywordsText(keywords.join(', '));
+            setError(null);
+          } else {
+            setError("No keywords found in the selected file.");
+          }
+        };
+        reader.readAsText(file);
       }
-    };
-    reader.readAsText(file);
+    } catch (err) {
+      console.error('Error importing bulk keywords:', err);
+      setError("فشل قراءة ملف الكلمات.");
+    }
+    e.target.value = '';
   };
 
   const handleRemoveKeyword = (fileName: string, keyword: string) => {
@@ -418,12 +486,12 @@ export default function KeywordManager({
                       className="text-[10px] text-[#7c3aed] dark:text-[#a78bfa] hover:text-[#6d28d9] dark:hover:text-[#c4b5fd] flex items-center gap-1 bg-purple-50 dark:bg-purple-900/30 px-2.5 py-1 rounded-lg border border-purple-100 dark:border-purple-800/40 hover:bg-purple-100 dark:hover:bg-purple-900/50 transition-all cursor-pointer font-bold"
                     >
                       <Upload className="w-3 h-3" />
-                      <span>Upload List (.txt)</span>
+                      <span>Upload List (.xlsx, .txt)</span>
                     </button>
                     <input
                       ref={bulkFileInputRef}
                       type="file"
-                      accept=".txt"
+                      accept=".txt,.tsv,.csv,.xlsx,.xls"
                       onChange={handleBulkImportFile}
                       className="hidden"
                     />
@@ -598,7 +666,7 @@ export default function KeywordManager({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".txt"
+                  accept=".txt,.tsv,.csv,.xlsx,.xls"
                   onChange={handleFileUpload}
                   className="hidden"
                 />
@@ -606,10 +674,11 @@ export default function KeywordManager({
                   <Upload className="w-6 h-6" />
                 </div>
                 <p className="font-semibold text-sm text-slate-800 dark:text-slate-200">
-                  Click to upload or drag .txt file
+                  Click to upload or drag Excel (.xlsx, .csv) or Text (.txt)
                 </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-[240px] mx-auto leading-relaxed">
-                  Format: <code className="text-[#8b5cf6] dark:text-[#a78bfa] bg-purple-50 dark:bg-purple-900/30 px-1 py-0.5 rounded">filename.pdf [TAB] keyword</code> or <code className="text-[#8b5cf6] dark:text-[#a78bfa] bg-purple-50 dark:bg-purple-900/30 px-1 py-0.5 rounded">URL [TAB] keyword</code>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-[280px] mx-auto leading-relaxed">
+                  Excel: <code className="text-[#8b5cf6] dark:text-[#a78bfa] bg-purple-50 dark:bg-purple-900/30 px-1 py-0.5 rounded">Col 1: URL/File, Col 2: Keyword</code><br />
+                  Text: <code className="text-[#8b5cf6] dark:text-[#a78bfa] bg-purple-50 dark:bg-purple-900/30 px-1 py-0.5 rounded">URL [TAB] keyword</code>
                 </p>
               </div>
             </div>

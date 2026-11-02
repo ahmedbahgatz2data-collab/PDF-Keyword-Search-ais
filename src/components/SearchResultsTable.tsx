@@ -1,15 +1,16 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { SearchResult } from '../types';
-import { Search, Download, ArrowUpDown, CheckCircle2, AlertCircle, HelpCircle, FileX, ExternalLink, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
+import { Search, Download, FileSpreadsheet, ArrowUpDown, CheckCircle2, AlertCircle, HelpCircle, FileX, ExternalLink, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 
 interface SearchResultsTableProps {
   results: SearchResult[];
   onDownload: () => void;
+  onDownloadExcel?: () => void;
   className?: string;
   fileUrls?: Record<string, string>;
 }
 
-export default function SearchResultsTable({ results, onDownload, className = '', fileUrls = {} }: SearchResultsTableProps) {
+export default function SearchResultsTable({ results, onDownload, onDownloadExcel, className = '', fileUrls = {} }: SearchResultsTableProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'FOUND' | 'NOT FOUND' | 'NO KEYWORD' | 'LOAD ERROR'>('ALL');
   const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
@@ -187,15 +188,28 @@ export default function SearchResultsTable({ results, onDownload, className = ''
           />
         </div>
 
-        {/* Action Button */}
+        {/* Action Buttons */}
         {results.length > 0 && (
-          <button
-            onClick={onDownload}
-            className="w-full md:w-auto bg-[#8b5cf6] hover:bg-[#7c3aed] text-white font-semibold text-sm px-5 py-2.5 rounded-xl transition-all duration-300 flex items-center justify-center gap-2 shadow-sm hover:shadow cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>Download Results TXT</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+            {onDownloadExcel && (
+              <button
+                onClick={onDownloadExcel}
+                className="w-full sm:w-auto bg-[#107c41] hover:bg-[#0f6b38] text-white font-semibold text-xs sm:text-sm px-4 py-2.5 rounded-xl transition-all duration-300 flex items-center justify-center gap-2 shadow-sm hover:shadow cursor-pointer"
+                title="تصدير النتائج إلى ملف إكسيل (.xlsx) - يحفظ الأصفار والكلمات بالكامل كنصوص صريحة (Text)"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>تحميل تقرير Excel (.xlsx)</span>
+              </button>
+            )}
+            <button
+              onClick={onDownload}
+              className="w-full sm:w-auto bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-xs sm:text-sm px-4 py-2.5 rounded-xl transition-all duration-300 flex items-center justify-center gap-2 shadow-sm hover:shadow cursor-pointer border border-slate-200 dark:border-slate-700"
+              title="تصدير النتائج في ملف نصي مجدول (.txt)"
+            >
+              <Download className="w-4 h-4" />
+              <span>تحميل TXT (.txt)</span>
+            </button>
+          </div>
         )}
       </div>
 
