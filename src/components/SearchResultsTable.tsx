@@ -251,17 +251,17 @@ export default function SearchResultsTable({ results, onDownload, onDownloadExce
                   className="p-4 cursor-pointer hover:text-slate-800 dark:hover:text-slate-200 transition-colors font-display"
                 >
                   <div className="flex items-center gap-1.5">
-                    <span>File Name (اسم الملف)</span>
+                    <span>File Name</span>
                     <ArrowUpDown className="w-3.5 h-3.5" />
                   </div>
                 </th>
-                <th className="p-4 font-display">Source Link (رابط المصدر)</th>
+                <th className="p-4 font-display">Source Link</th>
                 <th 
                   onClick={() => handleSort('keyword')}
                   className="p-4 cursor-pointer hover:text-slate-800 dark:hover:text-slate-200 transition-colors font-display"
                 >
                   <div className="flex items-center gap-1.5">
-                    <span>Keyword (الكلمة)</span>
+                    <span>Keyword</span>
                     <ArrowUpDown className="w-3.5 h-3.5" />
                   </div>
                 </th>
@@ -270,11 +270,11 @@ export default function SearchResultsTable({ results, onDownload, onDownloadExce
                   className="p-4 cursor-pointer hover:text-slate-800 dark:hover:text-slate-200 transition-colors font-display"
                 >
                   <div className="flex items-center gap-1.5">
-                    <span>Status (الحالة)</span>
+                    <span>Status</span>
                     <ArrowUpDown className="w-3.5 h-3.5" />
                   </div>
                 </th>
-                <th className="p-4 font-display">Context (سياق المطابقة)</th>
+                <th className="p-4 font-display">Context</th>
                 <th className="p-4 w-12"></th>
               </tr>
             </thead>

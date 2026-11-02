@@ -15,12 +15,12 @@ export function exportResultsToExcel(
   if (!results || results.length === 0) return;
 
   const headers = [
-    'File Name (اسم الملف)',
-    'Original URL (رابط المصدر)',
-    'Keyword (الكلمة الدلالية)',
-    'Status (الحالة)',
-    'Page Number (رقم الصفحة)',
-    'Matched Context (سياق المطابقة)'
+    'File Name',
+    'Original URL',
+    'Keyword',
+    'Status',
+    'Page Number',
+    'Matched Context'
   ];
 
   const rows = results.map(r => [
