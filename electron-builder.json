@@ -1,0 +1,32 @@
+{
+  "appId": "com.ahmedbahgat.pdfkeywordsearch",
+  "productName": "PDF Keyword Search",
+  "copyright": "ENG Ahmed Bahgat",
+  "asar": false,
+  "directories": {
+    "output": "release"
+  },
+  "extraMetadata": {
+    "main": "electron/main.cjs",
+    "version": "2.4.1"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*",
+    "package.json",
+    "!dist/**/*.map"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "zip",
+        "arch": ["x64"]
+      },
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "artifactName": "${productName}-${version}-win.${ext}"
+  }
+}

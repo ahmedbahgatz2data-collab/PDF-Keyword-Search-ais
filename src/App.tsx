@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { SearchResult, KeywordMapping, SearchProgress, SearchSession, ActiveDownload, DownloadBatchResult } from './types';
+import { SearchResult, KeywordMapping, SearchProgress, SearchSession, ActiveDownload, DownloadBatchResult, DownloadMode } from './types';
 import { extractTextFromPDF } from './utils/pdfParser';
 import KeywordManager from './components/KeywordManager';
 import PDFFileUploader from './components/PDFFileUploader';
@@ -132,7 +132,35 @@ export default function App() {
     }
     return [];
   });
-   const [isDownloading, setIsDownloading] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+
+  // Download Mode & Concurrency (Smart Hybrid: server -> browser direct fallback)
+  const [downloadMode, setDownloadMode] = useState<DownloadMode>(() => {
+    const saved = localStorage.getItem('pdf_scraper_download_mode');
+    if (saved === 'auto' || saved === 'browser' || saved === 'server') return saved;
+    return 'auto';
+  });
+  const [downloadConcurrency, setDownloadConcurrency] = useState<number>(() => {
+    const saved = Number(localStorage.getItem('pdf_scraper_download_concurrency'));
+    if ([10, 25, 50, 100, 200].includes(saved)) return saved;
+    return 25;
+  });
+  const downloadModeRef = useRef<DownloadMode>(downloadMode);
+  const downloadConcurrencyRef = useRef<number>(downloadConcurrency);
+  // Tracks hosts where backend timed out during this session so subsequent URLs immediately try browser direct
+  const serverUnreachableHostsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    downloadModeRef.current = downloadMode;
+    localStorage.setItem('pdf_scraper_download_mode', downloadMode);
+    // Reset host circuit breaker when user changes mode
+    serverUnreachableHostsRef.current.clear();
+  }, [downloadMode]);
+
+  useEffect(() => {
+    downloadConcurrencyRef.current = downloadConcurrency;
+    localStorage.setItem('pdf_scraper_download_concurrency', String(downloadConcurrency));
+  }, [downloadConcurrency]);
 
   // Download Control State & Refs
   const [isDownloadsPaused, setIsDownloadsPaused] = useState(false);
@@ -207,7 +235,113 @@ export default function App() {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
-  const DOWNLOAD_CONCURRENCY = 200;
+  // Helper: verify downloaded bytes represent an actual PDF file
+  const isValidPdfBytes = (bytes: Uint8Array, contentType?: string | null): boolean => {
+    if (!bytes || bytes.length < 5) return false;
+    const sliceLen = Math.min(1024, bytes.length);
+    let headerText = '';
+    for (let i = 0; i < sliceLen; i++) {
+      headerText += String.fromCharCode(bytes[i]);
+    }
+    if (headerText.includes('%PDF-')) return true;
+    if (contentType && contentType.toLowerCase().includes('application/pdf')) {
+      return bytes.length > 100 && !headerText.toLowerCase().includes('<html');
+    }
+    return false;
+  };
+
+  // Helper: get URL host safely
+  const getUrlHost = (urlStr: string): string => {
+    try {
+      return new URL(urlStr).host.toLowerCase();
+    } catch {
+      return '';
+    }
+  };
+
+  // Helper: direct browser fetch (uses user's own IP/network/VPN — bypasses cloud server IP blocks!)
+  const fetchPdfDirectlyFromBrowser = async (
+    url: string,
+    signal: AbortSignal
+  ): Promise<{ blob: Blob; filename: string; size: number }> => {
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), 30000);
+    const onExternalAbort = () => timeoutController.abort();
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+        headers: {
+          'Accept': 'application/pdf,*/*;q=0.8'
+        },
+        signal: timeoutController.signal
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const arrayBuffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+      const contentType = response.headers.get('content-type');
+
+      if (!isValidPdfBytes(bytes, contentType)) {
+        throw new Error(`المحتوى ليس ملف PDF صالح (${contentType || 'unknown'})`);
+      }
+
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const inferredName = getFilenameFromUrl(response.url || url) || getFilenameFromUrl(url) || 'document.pdf';
+      return { blob, filename: inferredName, size: bytes.length };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  };
+
+  // Helper: server proxy fetch (/api/fetch-pdf)
+  const fetchPdfViaServer = async (
+    url: string,
+    signal: AbortSignal
+  ): Promise<{ blob: Blob; filename: string; size: number; errorCode?: string }> => {
+    const response = await fetch('/api/fetch-pdf', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        url,
+        stealth: isStealth,
+        timeoutMs: 30000
+      }),
+      signal
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok || !data.success) {
+      const err: any = new Error(data.error || `HTTP ${response.status}`);
+      err.errorCode = data.errorCode || (response.status === 504 ? 'NETWORK_TIMEOUT' : 'SERVER_ERROR');
+      throw err;
+    }
+
+    const binaryString = window.atob(data.pdfBase64);
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let idx = 0; idx < len; idx++) {
+      bytes[idx] = binaryString.charCodeAt(idx);
+    }
+
+    const blob = new Blob([bytes], { type: 'application/pdf' });
+    return {
+      blob,
+      filename: data.filename || getFilenameFromUrl(url) || url,
+      size: data.size || bytes.length
+    };
+  };
 
   const executeDownload = async (dl: ActiveDownload): Promise<{ success: boolean; file?: File }> => {
     if (downloadsCancelledRef.current) {
@@ -220,7 +354,7 @@ export default function App() {
     // Set status to downloading
     setActiveDownloads(prev =>
       prev.map(item =>
-        item.id === dl.id ? { ...item, status: 'downloading', progress: 20, error: undefined } : item
+        item.id === dl.id ? { ...item, status: 'downloading', progress: 20, error: undefined, errorCode: undefined } : item
       )
     );
 
@@ -228,50 +362,93 @@ export default function App() {
     const controller = new AbortController();
     downloadAbortControllers.current[dl.id] = controller;
 
+    const mode = downloadModeRef.current;
+    const host = getUrlHost(dl.url);
+
     try {
-      const response = await fetch('/api/fetch-pdf', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          url: dl.url,
-          stealth: isStealth
-        }),
-        signal: controller.signal
-      });
+      let pdfBlob: Blob | null = null;
+      let resolvedName = '';
+      let fileSize = 0;
+      let fetchSource: 'server' | 'browser' = 'server';
 
-      const data = await response.json();
+      if (mode === 'browser') {
+        const directRes = await fetchPdfDirectlyFromBrowser(dl.url, controller.signal);
+        pdfBlob = directRes.blob;
+        resolvedName = directRes.filename;
+        fileSize = directRes.size;
+        fetchSource = 'browser';
+      } else if (mode === 'server') {
+        const serverRes = await fetchPdfViaServer(dl.url, controller.signal);
+        pdfBlob = serverRes.blob;
+        resolvedName = serverRes.filename;
+        fileSize = serverRes.size;
+        fetchSource = 'server';
+      } else {
+        // AUTO (Smart Hybrid Mode)
+        const hostPreviouslyBlockedOnServer = Boolean(host && serverUnreachableHostsRef.current.has(host));
 
-      if (!response.ok || !data.success) {
-        throw new Error(data.error || `HTTP ${response.status}`);
-      }
+        if (hostPreviouslyBlockedOnServer) {
+          // Skip doomed server wait; try browser directly first
+          try {
+            const directRes = await fetchPdfDirectlyFromBrowser(dl.url, controller.signal);
+            pdfBlob = directRes.blob;
+            resolvedName = directRes.filename;
+            fileSize = directRes.size;
+            fetchSource = 'browser';
+          } catch (browserErr: any) {
+            if (controller.signal.aborted) throw browserErr;
+            throw new Error(`السيرفر محجوب/منتهي المهلة من ${host}، والمتصفح منع الجلب المباشر (CORS أو مهلة اتصال). يمكنك تحميله من الرابط مباشرة أو تجربة وضع آخر.`);
+          }
+        } else {
+          // Try server proxy first (bypasses CORS)
+          try {
+            const serverRes = await fetchPdfViaServer(dl.url, controller.signal);
+            pdfBlob = serverRes.blob;
+            resolvedName = serverRes.filename;
+            fileSize = serverRes.size;
+            fetchSource = 'server';
+          } catch (serverErr: any) {
+            if (controller.signal.aborted) throw serverErr;
 
-      // Convert base64 back to Blob
-      const binaryString = window.atob(data.pdfBase64);
-      const len = binaryString.length;
-      const bytes = new Uint8Array(len);
-      for (let idx = 0; idx < len; idx++) {
-        bytes[idx] = binaryString.charCodeAt(idx);
-      }
-      
-      const pdfBlob = new Blob([bytes], { type: 'application/pdf' });
-      
-      const createPdfFile = (blob: Blob, name: string): File => {
-        try {
-          return new File([blob], name, { type: 'application/pdf' });
-        } catch (e) {
-          const file = new Blob([blob], { type: 'application/pdf' }) as any;
-          Object.defineProperty(file, 'name', {
-            value: name,
-            writable: false,
-            configurable: true
-          });
-          return file as File;
+            const isServerBlockedOrTimeout =
+              serverErr.errorCode === 'NETWORK_TIMEOUT' ||
+              serverErr.errorCode === 'BLOCKED_OR_RATE_LIMITED' ||
+              serverErr.errorCode === 'SERVER_ERROR' ||
+              String(serverErr.message || '').toLowerCase().includes('timed out');
+
+            if (isServerBlockedOrTimeout && host && serverErr.errorCode === 'NETWORK_TIMEOUT') {
+              serverUnreachableHostsRef.current.add(host);
+            }
+
+            // Automatic fallback to Direct Browser Fetch (user's own IP/network)
+            setActiveDownloads(prev =>
+              prev.map(item =>
+                item.id === dl.id ? { ...item, progress: 45, source: 'browser' } : item
+              )
+            );
+
+            try {
+              const directRes = await fetchPdfDirectlyFromBrowser(dl.url, controller.signal);
+              pdfBlob = directRes.blob;
+              resolvedName = directRes.filename;
+              fileSize = directRes.size;
+              fetchSource = 'browser';
+            } catch (browserErr: any) {
+              if (controller.signal.aborted) throw browserErr;
+              const serverMsg = serverErr.message || 'Server fetch failed';
+              const browserIsCors = browserErr.name === 'TypeError' || String(browserErr.message || '').toLowerCase().includes('failed to fetch');
+              if (isServerBlockedOrTimeout && browserIsCors) {
+                throw new Error(`انتهت مهلة السيرفر (${host || 'المضيف'}) والمتصفح منع الجلب المباشر بسبب CORS. جرّب تقليل التوازي أو فتح الرابط يدوياً.`);
+              }
+              throw new Error(`فشل السيرفر (${serverMsg}) والمباشر (${browserErr.message || 'CORS'}).`);
+            }
+          }
         }
-      };
+      }
 
-      const resolvedName = data.filename || dl.url;
+      if (!pdfBlob) {
+        throw new Error('لم يتم استلام بيانات ملف PDF.');
+      }
 
       // Store in IndexedDB
       await storePDF(resolvedName, pdfBlob);
@@ -282,11 +459,13 @@ export default function App() {
       // Update active downloads status to completed
       setActiveDownloads(prev =>
         prev.map(item =>
-          item.id === dl.id ? { ...item, status: 'completed', progress: 100, name: resolvedName, size: data.size } : item
+          item.id === dl.id
+            ? { ...item, status: 'completed', progress: 100, name: resolvedName, size: fileSize, source: fetchSource, error: undefined }
+            : item
         )
       );
 
-      // Append lightweight reference to pdfFiles (data safely stored in IndexedDB without consuming gigabytes of RAM)
+      // Append lightweight reference to pdfFiles
       const lightweightFile = new File([], resolvedName, { type: 'application/pdf' });
       setPdfFiles(prev => {
         if (prev.some(f => f.name.toLowerCase().trim() === lightweightFile.name.toLowerCase().trim())) return prev;
@@ -306,7 +485,6 @@ export default function App() {
               updated[resolvedName].push(kw);
             }
           });
-          // Remove the temporary URL mapping now that the file is downloaded and mapped to its real file name
           delete updated[dl.url];
         }
         return updated;
@@ -315,7 +493,7 @@ export default function App() {
       return { success: true, file: lightweightFile };
 
     } catch (err: any) {
-      if (err.name === 'AbortError') {
+      if (err.name === 'AbortError' || controller.signal.aborted) {
         setActiveDownloads(prev =>
           prev.map(item =>
             item.id === dl.id ? { ...item, status: 'pending', progress: 0, error: undefined } : item
@@ -324,10 +502,10 @@ export default function App() {
         return { success: false };
       }
       const errMsg = err.message || 'Error downloading file';
-      
+
       setActiveDownloads(prev =>
         prev.map(item =>
-          item.id === dl.id ? { ...item, status: 'failed', error: errMsg, progress: 0 } : item
+          item.id === dl.id ? { ...item, status: 'failed', error: errMsg, errorCode: err.errorCode, progress: 0 } : item
         )
       );
 
@@ -337,7 +515,7 @@ export default function App() {
     }
   };
 
-  // Controlled Concurrency Queue with 200 Workers in Parallel
+  // Controlled Concurrency Queue with user-configurable parallel workers
   const runDownloadQueue = async (itemsToDownload: ActiveDownload[]) => {
     if (itemsToDownload.length === 0) return;
 
@@ -348,7 +526,7 @@ export default function App() {
 
     let currentIndex = 0;
     const total = itemsToDownload.length;
-    const concurrency = Math.min(DOWNLOAD_CONCURRENCY, total);
+    const concurrency = Math.min(downloadConcurrencyRef.current || 25, total);
 
     const worker = async () => {
       while (true) {
@@ -501,8 +679,14 @@ export default function App() {
     const dl = activeDownloads.find(item => item.id === id);
     if (!dl) return;
 
+    // Allow manual retry to re-probe the host on backend
+    const host = getUrlHost(dl.url);
+    if (host) {
+      serverUnreachableHostsRef.current.delete(host);
+    }
+
     setActiveDownloads(prev =>
-      prev.map(item => item.id === id ? { ...item, status: 'pending', error: undefined, progress: 0 } : item)
+      prev.map(item => item.id === id ? { ...item, status: 'pending', error: undefined, errorCode: undefined, progress: 0 } : item)
     );
 
     setIsDownloading(true);
@@ -526,9 +710,12 @@ export default function App() {
     const failed = activeDownloads.filter(d => d.status === 'failed');
     if (failed.length === 0) return;
 
+    // Reset circuit breaker so manual Retry All re-probes previously timed-out hosts
+    serverUnreachableHostsRef.current.clear();
+
     // Reset failed to pending
     setActiveDownloads(prev =>
-      prev.map(item => item.status === 'failed' ? { ...item, status: 'pending', error: undefined, progress: 0 } : item)
+      prev.map(item => item.status === 'failed' ? { ...item, status: 'pending', error: undefined, errorCode: undefined, progress: 0 } : item)
     );
 
     // Run failed downloads with the concurrency queue
@@ -1091,6 +1278,10 @@ export default function App() {
             activeDownloads={activeDownloads}
             isDownloading={isDownloading}
             onDownloadRemotePDFs={downloadRemotePDFs}
+            downloadMode={downloadMode}
+            onDownloadModeChange={setDownloadMode}
+            downloadConcurrency={downloadConcurrency}
+            onDownloadConcurrencyChange={setDownloadConcurrency}
           />
 
           {/* Step 2.1: PDF Upload Files */}
@@ -1110,6 +1301,7 @@ export default function App() {
               onResumeDownloads={resumeDownloads}
               onCancelDownloads={cancelDownloads}
               fileUrls={fileUrls}
+              downloadConcurrency={downloadConcurrency}
             />
           </section>
 

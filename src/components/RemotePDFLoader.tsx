@@ -3,7 +3,7 @@ import {
   Globe, Loader2, Plus, ShieldCheck, 
   AlertTriangle, CheckCircle2, Info, X
 } from 'lucide-react';
-import { KeywordMapping, ActiveDownload, DownloadBatchResult } from '../types';
+import { KeywordMapping, ActiveDownload, DownloadBatchResult, DownloadMode } from '../types';
 
 interface RemotePDFLoaderProps {
   uploadedFiles: File[];
@@ -14,6 +14,10 @@ interface RemotePDFLoaderProps {
   activeDownloads: ActiveDownload[];
   isDownloading: boolean;
   onDownloadRemotePDFs: (urls: string[]) => Promise<DownloadBatchResult | any>;
+  downloadMode: DownloadMode;
+  onDownloadModeChange: (mode: DownloadMode) => void;
+  downloadConcurrency: number;
+  onDownloadConcurrencyChange: (val: number) => void;
 }
 
 export default function RemotePDFLoader({
@@ -25,6 +29,10 @@ export default function RemotePDFLoader({
   activeDownloads,
   isDownloading,
   onDownloadRemotePDFs,
+  downloadMode,
+  onDownloadModeChange,
+  downloadConcurrency,
+  onDownloadConcurrencyChange,
 }: RemotePDFLoaderProps) {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -68,7 +76,7 @@ export default function RemotePDFLoader({
           setRemoteUrl(''); // Clear input on successful queueing
           setNotice({
             type: 'success',
-            title: 'تم بدء تحميل الروابط بنجاح (200 بالتوازي)',
+            title: `تم بدء تحميل الروابط بنجاح (${downloadConcurrency} بالتوازي)`,
             message: totalDupes > 0
               ? `جاري تحميل ${result.queuedCount + result.retriedCount} رابط جديد بنظام الطابور المتزامن.\nتم تخطي ${totalDupes} رابط مكرر (في النص أو موجود حالياً في التحميل).`
               : `جاري تحميل ومعالجة ${result.queuedCount + result.retriedCount} رابط بنظام الطابور المتزامن السريع.`
@@ -100,7 +108,7 @@ export default function RemotePDFLoader({
                   2. Remote PDF Loader & Link Ingestion (تحميل روابط متعددة)
                 </h3>
                 <span className="text-[10px] font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800/40">
-                  ⚡ 200 بالتوازي
+                  ⚡ {downloadConcurrency} بالتوازي
                 </span>
                 <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800/40 flex items-center gap-1">
                   <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
@@ -108,7 +116,7 @@ export default function RemotePDFLoader({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                تنزيل ومعالجة ملفات PDF بنظام طابور متزامن ذكي (200 بالتوازي) مع فحص يمنع تكرار الروابط المتطابقة أو الموجودة حالياً
+                تنزيل ذكي يحاول عبر السيرفر ثم ينتقل تلقائياً للتحميل المباشر من المتصفح عند انتهاء المهلة أو حجب الـ IP
               </p>
             </div>
           </div>
@@ -136,10 +144,44 @@ export default function RemotePDFLoader({
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 mt-1">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-500 flex-shrink-0" />
-              <span>فحص فوري ضد التكرار: يتم تخطي الروابط المحملة حالياً أو المكررة في النص تلقائياً لحفظ الوقت والبيانات.</span>
+          {/* Smart Download Mode & Concurrency Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-1.5">
+                <label htmlFor="download-mode-select" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                  طريقة التحميل:
+                </label>
+                <select
+                  id="download-mode-select"
+                  value={downloadMode}
+                  onChange={(e) => onDownloadModeChange(e.target.value as DownloadMode)}
+                  disabled={isDownloading}
+                  className="bg-transparent text-xs font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer disabled:opacity-50"
+                >
+                  <option value="auto" className="bg-white dark:bg-slate-900">ذكي تلقائي (سيرفر ← متصفح)</option>
+                  <option value="browser" className="bg-white dark:bg-slate-900">المتصفح مباشرة (IP جهازك)</option>
+                  <option value="server" className="bg-white dark:bg-slate-900">السيرفر فقط (Stealth Proxy)</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-1.5">
+                <label htmlFor="download-concurrency-select" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                  التوازي:
+                </label>
+                <select
+                  id="download-concurrency-select"
+                  value={downloadConcurrency}
+                  onChange={(e) => onDownloadConcurrencyChange(Number(e.target.value))}
+                  disabled={isDownloading}
+                  className="bg-transparent text-xs font-mono font-bold text-purple-700 dark:text-purple-300 focus:outline-none cursor-pointer disabled:opacity-50"
+                >
+                  <option value={10} className="bg-white dark:bg-slate-900">10 (آمن جداً)</option>
+                  <option value={25} className="bg-white dark:bg-slate-900">25 (متوازن - موصى به)</option>
+                  <option value={50} className="bg-white dark:bg-slate-900">50 (سريع)</option>
+                  <option value={100} className="bg-white dark:bg-slate-900">100 (فائق)</option>
+                  <option value={200} className="bg-white dark:bg-slate-900">200 (أقصى سرعة)</option>
+                </select>
+              </div>
             </div>
 
             <button
@@ -159,6 +201,10 @@ export default function RemotePDFLoader({
                 </>
               )}
             </button>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+            <ShieldCheck className="w-4 h-4 text-emerald-500 flex-shrink-0" />
+            <span>فحص فوري ضد التكرار + حماية من الـ Timeout: تقليل التوازي إلى 10 أو 25 يمنع حظر الـ IP من السيرفرات المباشرة مثل source.z2data.com.</span>
           </div>
         </form>
 

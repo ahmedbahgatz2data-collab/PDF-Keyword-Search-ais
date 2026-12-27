@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Upload, File, Trash2, AlertTriangle, CheckCircle, FileUp, Loader2, RotateCcw, Pause, XCircle, Play, ShieldCheck } from 'lucide-react';
+import { Upload, File, Trash2, AlertTriangle, CheckCircle, FileUp, Loader2, RotateCcw, Pause, XCircle, Play, ShieldCheck, ExternalLink } from 'lucide-react';
 import { KeywordMapping, ActiveDownload } from '../types';
 
 interface PDFFileUploaderProps {
@@ -17,6 +17,7 @@ interface PDFFileUploaderProps {
   onResumeDownloads?: () => void;
   onCancelDownloads?: () => void;
   fileUrls?: Record<string, string>;
+  downloadConcurrency?: number;
 }
 
 export default function PDFFileUploader({
@@ -34,6 +35,7 @@ export default function PDFFileUploader({
   onResumeDownloads,
   onCancelDownloads,
   fileUrls = {},
+  downloadConcurrency = 25,
 }: PDFFileUploaderProps) {
   const [dragActive, setDragActive] = useState(false);
   const [fileFilter, setFileFilter] = useState<'all' | 'succeeded' | 'failed'>('all');
@@ -265,7 +267,7 @@ export default function PDFFileUploader({
                   حالة تحميل الروابط (Remote Download Status)
                 </span>
                 <span className="text-[10px] font-mono font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/40 px-2 py-0.5 rounded-md border border-purple-200 dark:border-purple-800/40">
-                  ⚡ طابور ذكي: 200 بالتوازي
+                  ⚡ طابور ذكي: {downloadConcurrency} بالتوازي
                 </span>
               </div>
               <span className="text-xs font-mono font-bold text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950/40 px-2 py-0.5 rounded-lg border border-sky-100 dark:border-sky-900/30">
@@ -399,7 +401,7 @@ export default function PDFFileUploader({
                               <div className="flex items-center gap-2 mt-0.5">
                                 {dl.status === 'downloading' && (
                                   <span className="text-xs text-sky-600 dark:text-sky-400 font-mono animate-pulse font-semibold">
-                                    جاري التحميل...
+                                    {dl.source === 'browser' ? 'جاري التحميل المباشر من المتصفح...' : 'جاري التحميل...'}
                                   </span>
                                 )}
                                 {dl.status === 'pending' && (
@@ -422,7 +424,18 @@ export default function PDFFileUploader({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            {dl.status === 'failed' && /^https?:\/\//i.test(dl.url) && (
+                              <a
+                                href={dl.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-slate-500 hover:text-sky-600 dark:text-slate-400 dark:hover:text-sky-400 transition-colors p-2 rounded-lg hover:bg-sky-50 dark:hover:bg-sky-900/30 cursor-pointer"
+                                title="فتح الرابط مباشرة في المتصفح"
+                              >
+                                <ExternalLink className="w-4 h-4" />
+                              </a>
+                            )}
                             {dl.status === 'failed' && onRetryDownload && (
                               <button
                                 onClick={() => onRetryDownload(dl.id)}
@@ -460,7 +473,7 @@ export default function PDFFileUploader({
 
                     {hiddenCount > 0 && (
                       <div className="p-2.5 text-center text-xs font-semibold text-slate-500 dark:text-slate-400 bg-slate-100/60 dark:bg-slate-800/60 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
-                        ... بالإضافة إلى {hiddenCount.toLocaleString()} رابط آخر في طابور المعالجة الذكي (200 بالتوازي)
+                        ... بالإضافة إلى {hiddenCount.toLocaleString()} رابط آخر في طابور المعالجة الذكي ({downloadConcurrency} بالتوازي)
                       </div>
                     )}
                   </>

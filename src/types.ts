@@ -34,6 +34,8 @@ export interface SearchSession {
   matchCount: number;
 }
 
+export type DownloadMode = 'auto' | 'browser' | 'server';
+
 export interface ActiveDownload {
   id: string;
   url: string;
@@ -42,6 +44,8 @@ export interface ActiveDownload {
   progress: number;
   size?: number;
   error?: string;
+  source?: 'server' | 'browser';
+  errorCode?: string;
 }
 
 export interface DownloadBatchResult {
