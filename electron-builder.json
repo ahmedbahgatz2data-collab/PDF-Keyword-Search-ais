@@ -10,8 +10,16 @@
   },
   "extraMetadata": {
     "main": "electron/main.cjs",
-    "version": "2.4.1"
+    "version": "2.5.0"
   },
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "ahmedbahgatz2data-collab",
+      "repo": "PDF-Keyword-Search-ais",
+      "releaseType": "release"
+    }
+  ],
   "files": [
     "dist/**/*",
     "electron/**/*",
@@ -34,14 +42,23 @@
   "win": {
     "target": [
       {
-        "target": "zip",
+        "target": "nsis",
         "arch": ["x64"]
       },
       {
-        "target": "portable",
+        "target": "zip",
         "arch": ["x64"]
       }
     ],
     "artifactName": "${productName}-${version}-win.${ext}"
+  },
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": false,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "PDF Keyword Search",
+    "artifactName": "${productName}-${version}-Setup.${ext}"
   }
 }

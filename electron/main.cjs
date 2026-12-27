@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, dialog, Menu } = require('electron');
+const { app, BrowserWindow, shell, dialog, Menu, ipcMain } = require('electron');
 const { spawn } = require('child_process');
 const path = require('path');
 const net = require('net');
@@ -7,6 +7,11 @@ const http = require('http');
 let mainWindow = null;
 let serverProcess = null;
 let isQuitting = false;
+let autoUpdater = null;
+let updateCheckInterval = null;
+
+// Fixed preferred localhost port so localStorage & IndexedDB persist across restarts & auto-updates
+const PREFERRED_PORT = 43123;
 
 // Ensure only one instance runs at a time
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -21,17 +26,31 @@ if (!gotSingleInstanceLock) {
   });
 }
 
-function getFreePort() {
+function sendUpdateStatus(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('updater:status', payload);
+  }
+}
+
+function tryListenPort(port) {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.unref();
     server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(port, '127.0.0.1', () => {
       const address = server.address();
-      const port = typeof address === 'object' && address ? address.port : 3000;
-      server.close(() => resolve(port));
+      const resolvedPort = typeof address === 'object' && address ? address.port : port;
+      server.close(() => resolve(resolvedPort));
     });
   });
+}
+
+async function getPreferredOrFreePort() {
+  try {
+    return await tryListenPort(PREFERRED_PORT);
+  } catch {
+    return await tryListenPort(0);
+  }
 }
 
 function waitForServer(url, timeoutMs = 20000) {
@@ -64,6 +83,10 @@ function waitForServer(url, timeoutMs = 20000) {
 }
 
 function stopBackendServer() {
+  if (updateCheckInterval) {
+    clearInterval(updateCheckInterval);
+    updateCheckInterval = null;
+  }
   if (serverProcess && !serverProcess.killed) {
     try {
       serverProcess.kill();
@@ -75,7 +98,7 @@ function stopBackendServer() {
 }
 
 async function startBackendServer() {
-  const port = await getFreePort();
+  const port = await getPreferredOrFreePort();
   const appRoot = path.join(__dirname, '..');
   const serverScript = path.join(appRoot, 'dist', 'server.cjs');
   const distPath = path.join(appRoot, 'dist');
@@ -121,6 +144,124 @@ async function startBackendServer() {
   return `http://127.0.0.1:${port}`;
 }
 
+function setupAutoUpdater() {
+  // Auto-updater only runs in packaged builds (installed NSIS app with app-update.yml)
+  if (!app.isPackaged) {
+    return;
+  }
+
+  try {
+    const updaterPkg = require('electron-updater');
+    autoUpdater = updaterPkg.autoUpdater;
+  } catch (err) {
+    console.warn('[updater] Failed to load electron-updater:', err);
+    return;
+  }
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowPrerelease = false;
+  autoUpdater.allowDowngrade = false;
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdateStatus({ state: 'checking' });
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdateStatus({
+      state: 'available',
+      version: info?.version || '',
+      message: `جاري تحميل التحديث الجديد v${info?.version || ''}...`,
+    });
+  });
+
+  autoUpdater.on('update-not-available', () => {
+    sendUpdateStatus({
+      state: 'not-available',
+      version: app.getVersion(),
+      message: 'أنت تستخدم أحدث إصدار بالفعل.',
+    });
+  });
+
+  autoUpdater.on('download-progress', (progressObj) => {
+    sendUpdateStatus({
+      state: 'downloading',
+      percent: Math.round(progressObj?.percent || 0),
+    });
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdateStatus({
+      state: 'downloaded',
+      version: info?.version || '',
+      percent: 100,
+      message: `تم تحميل الإصدار v${info?.version || ''} وجاهز للتثبيت.`,
+    });
+  });
+
+  autoUpdater.on('error', (err) => {
+    console.warn('[updater] Update error:', err?.message || err);
+    sendUpdateStatus({
+      state: 'error',
+      message: 'تعذّر التحقق من التحديثات حالياً.',
+    });
+  });
+
+  // Check shortly after launch, then every 4 hours
+  setTimeout(() => {
+    if (autoUpdater) {
+      autoUpdater.checkForUpdates().catch((err) => {
+        console.warn('[updater] Initial check failed:', err?.message || err);
+      });
+    }
+  }, 5000);
+
+  updateCheckInterval = setInterval(() => {
+    if (autoUpdater) {
+      autoUpdater.checkForUpdates().catch(() => {});
+    }
+  }, 4 * 60 * 60 * 1000);
+}
+
+// Register IPC handlers
+ipcMain.handle('app:get-version', () => app.getVersion());
+
+ipcMain.handle('updater:check', async () => {
+  if (!app.isPackaged || !autoUpdater) {
+    return {
+      ok: false,
+      message: 'التحديث التلقائي متاح في النسخة المثبّتة (.exe) فقط.',
+    };
+  }
+  try {
+    await autoUpdater.checkForUpdates();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: err?.message || 'Update check failed' };
+  }
+});
+
+ipcMain.handle('updater:download', async () => {
+  if (!app.isPackaged || !autoUpdater) return { ok: false };
+  try {
+    await autoUpdater.downloadUpdate();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, message: err?.message || 'Download failed' };
+  }
+});
+
+ipcMain.handle('updater:install', () => {
+  if (!app.isPackaged || !autoUpdater) return { ok: false };
+  isQuitting = true;
+  stopBackendServer();
+  // Wait one tick so the backend releases its port before the installer runs
+  setTimeout(() => {
+    autoUpdater.quitAndInstall(false, true);
+  }, 200);
+  return { ok: true };
+});
+
 function createWindow(appUrl) {
   mainWindow = new BrowserWindow({
     width: 1360,
@@ -131,6 +272,7 @@ function createWindow(appUrl) {
     backgroundColor: '#0f172a',
     autoHideMenuBar: true,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -177,6 +319,7 @@ app.whenReady().then(async () => {
   try {
     const appUrl = await startBackendServer();
     createWindow(appUrl);
+    setupAutoUpdater();
   } catch (err) {
     dialog.showErrorBox(
       'PDF Keyword Search - Startup Error',

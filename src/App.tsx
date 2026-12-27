@@ -5,6 +5,7 @@ import KeywordManager from './components/KeywordManager';
 import PDFFileUploader from './components/PDFFileUploader';
 import RemotePDFLoader from './components/RemotePDFLoader';
 import SearchResultsTable from './components/SearchResultsTable';
+import UpdateNotifier from './components/UpdateNotifier';
 import { Play, RotateCcw, FileSearch, Search, Cpu, Sparkles, CheckCircle2, Shield, ShieldAlert, Sun, Moon, Pause, XCircle, Download, FileSpreadsheet, Eye, EyeOff } from 'lucide-react';
 import { motion } from 'motion/react';
 import { storePDF, getAllPDFs, deletePDF, clearAllPDFs, getPDF, getAllPDFNames } from './utils/pdfStore';
@@ -141,9 +142,9 @@ export default function App() {
     return 'auto';
   });
   const [downloadConcurrency, setDownloadConcurrency] = useState<number>(() => {
-    const saved = Number(localStorage.getItem('pdf_scraper_download_concurrency'));
+    const saved = Number(localStorage.getItem('pdf_scraper_download_concurrency_v2'));
     if ([10, 25, 50, 100, 200].includes(saved)) return saved;
-    return 25;
+    return 200;
   });
   const downloadModeRef = useRef<DownloadMode>(downloadMode);
   const downloadConcurrencyRef = useRef<number>(downloadConcurrency);
@@ -159,7 +160,7 @@ export default function App() {
 
   useEffect(() => {
     downloadConcurrencyRef.current = downloadConcurrency;
-    localStorage.setItem('pdf_scraper_download_concurrency', String(downloadConcurrency));
+    localStorage.setItem('pdf_scraper_download_concurrency_v2', String(downloadConcurrency));
   }, [downloadConcurrency]);
 
   // Download Control State & Refs
@@ -526,7 +527,7 @@ export default function App() {
 
     let currentIndex = 0;
     const total = itemsToDownload.length;
-    const concurrency = Math.min(downloadConcurrencyRef.current || 25, total);
+    const concurrency = Math.min(downloadConcurrencyRef.current || 200, total);
 
     const worker = async () => {
       while (true) {
@@ -1560,6 +1561,7 @@ export default function App() {
         <p className="text-xs font-mono tracking-wide text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-900 py-2 px-4 rounded-full inline-block border border-slate-200 dark:border-slate-800">
           by ENG Ahmed Bahgat &bull; Version 2.4.1
         </p>
+        <UpdateNotifier />
       </footer>
     </div>
   );

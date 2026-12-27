@@ -35,7 +35,7 @@ export default function PDFFileUploader({
   onResumeDownloads,
   onCancelDownloads,
   fileUrls = {},
-  downloadConcurrency = 25,
+  downloadConcurrency = 200,
 }: PDFFileUploaderProps) {
   const [dragActive, setDragActive] = useState(false);
   const [fileFilter, setFileFilter] = useState<'all' | 'succeeded' | 'failed'>('all');

@@ -1,14 +1,16 @@
-name: Build Windows Desktop App (.exe)
+name: Build & Release Windows Desktop App
 
 on:
   push:
     branches:
       - main
       - master
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -26,6 +28,18 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
+      - name: Compute release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            APP_VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            APP_VERSION="2.5.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building version: ${APP_VERSION}"
+
       - name: Install project dependencies
         run: npm install
 
@@ -35,19 +49,21 @@ jobs:
       - name: Install Electron packager tools
         run: npm install --no-save electron@33.4.11 electron-builder@25.1.8
 
-      - name: Package Windows Desktop App (.zip & portable .exe)
-        run: npx electron-builder --win --x64 --config electron-builder.json
+      - name: Package Windows Installer & Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --x64 --config electron-builder.json -c.extraMetadata.version="${{ steps.version.outputs.APP_VERSION }}" --publish always
+
+      - name: Upload Windows Setup EXE (Auto-Updating Installer)
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF-Keyword-Search-Setup-exe
+          path: release/*Setup.exe
+          if-no-files-found: warn
 
       - name: Upload Windows Unpacked ZIP (folder with .exe + DLLs)
         uses: actions/upload-artifact@v4
         with:
           name: PDF-Keyword-Search-win-folder
           path: release/*.zip
-          if-no-files-found: error
-
-      - name: Upload Windows Portable EXE (single file)
-        uses: actions/upload-artifact@v4
-        with:
-          name: PDF-Keyword-Search-portable-exe
-          path: release/*.exe
           if-no-files-found: warn

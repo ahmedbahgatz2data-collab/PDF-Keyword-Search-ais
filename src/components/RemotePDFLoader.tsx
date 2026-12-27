@@ -202,10 +202,6 @@ export default function RemotePDFLoader({
               )}
             </button>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-            <ShieldCheck className="w-4 h-4 text-emerald-500 flex-shrink-0" />
-            <span>فحص فوري ضد التكرار + حماية من الـ Timeout: تقليل التوازي إلى 10 أو 25 يمنع حظر الـ IP من السيرفرات المباشرة مثل source.z2data.com.</span>
-          </div>
         </form>
 
         {/* Deduplication & Success Notice Banner */}
