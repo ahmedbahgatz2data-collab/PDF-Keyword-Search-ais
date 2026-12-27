@@ -49,10 +49,16 @@ jobs:
       - name: Install Electron packager tools
         run: npm install --no-save electron@33.4.11 electron-builder@25.1.8
 
+      - name: Apply release version to electron-builder.json
+        shell: bash
+        env:
+          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+        run: node -e "const fs=require('fs'); const cfg=JSON.parse(fs.readFileSync('electron-builder.json','utf8')); cfg.extraMetadata={...(cfg.extraMetadata||{}),version:process.env.APP_VERSION}; fs.writeFileSync('electron-builder.json',JSON.stringify(cfg,null,2)); console.log('Patched version:', cfg.extraMetadata.version);"
+
       - name: Package Windows Installer & Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npx electron-builder --win --x64 --config electron-builder.json -c.extraMetadata.version="${{ steps.version.outputs.APP_VERSION }}" --publish always
+        run: npx electron-builder --win --x64 --config electron-builder.json --publish always
 
       - name: Upload Windows Setup EXE (Auto-Updating Installer)
         uses: actions/upload-artifact@v4
